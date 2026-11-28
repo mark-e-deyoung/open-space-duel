@@ -132,11 +132,22 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
   const survival = menu.getByRole('button', { name: 'SURVIVAL', exact: true });
   await expect(survival).toBeVisible();
   let reached = false;
+  const focusTrail = [];
   for (let i = 0; i < 80; i += 1) {
     await page.keyboard.press('Tab');
-    reached = await survival.evaluate(el => document.activeElement === el);
+    const focus = await survival.evaluate(el => {
+      const active = document.activeElement;
+      return { reached: active === el, tag: active?.tagName || '', id: active?.id || '',
+        testId: active?.getAttribute('data-testid') || '', role: active?.getAttribute('role') || '',
+        documentFocused: document.hasFocus(), insideInert: !!active?.closest('[inert]') };
+    });
+    focusTrail.push(focus);
+    reached = focus.reached;
     if (reached) break;
   }
+  // Bounded ordinary DOM diagnostics preserve the actual Tab sequence on failure.
+  // No input values, links, network messages, or application internals are read.
+  console.log('PUBLIC_KEYBOARD_FOCUS ' + JSON.stringify({ browser: testInfo.project.name, focusTrail }));
   expect(reached, 'A keyboard-only user must reach the main Survival action by Tab').toBe(true);
   await page.keyboard.press('Enter');
   if (await menu.isVisible()) {

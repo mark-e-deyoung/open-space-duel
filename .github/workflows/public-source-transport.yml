@@ -1,0 +1,71 @@
+name: Publish approved parentless source candidate
+
+on:
+  pull_request:
+    branches: [release-control]
+    paths:
+      - '.github/source-transport/**'
+      - '.github/workflows/public-source-transport.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osd-approved-public-source-transport
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify approved public source tree
+    if: github.repository == 'mark-e-deyoung/open-space-duel' && github.event.pull_request.number == 36 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/gameplay-release-gates-20261127' && github.actor == 'mark-e-deyoung' && github.triggering_actor == 'mark-e-deyoung'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - name: Test source-only publisher with disposable provider fixtures
+        run: node --test .github/source-transport/publish-exact-tree.test.mjs
+      - name: Verify exact already-approved public bytes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRANSPORT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          TRANSPORT_CONTROL_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/source-transport/publish-exact-tree.mjs verify
+
+  publish:
+    name: Create immutable parentless public candidate
+    needs: verify
+    if: github.repository == 'mark-e-deyoung/open-space-duel' && github.event.pull_request.number == 36 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/gameplay-release-gates-20261127' && github.actor == 'mark-e-deyoung' && github.triggering_actor == 'mark-e-deyoung'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - name: Reverify and create only the approved candidate ref
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRANSPORT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          TRANSPORT_CONTROL_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/source-transport/publish-exact-tree.mjs publish
+      - name: Preserve public candidate identity
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: public-source-transport-receipt
+          path: PUBLIC-SOURCE-TRANSPORT-RECEIPT.json
+          if-no-files-found: warn
+          retention-days: 30

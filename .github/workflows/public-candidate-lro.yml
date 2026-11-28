@@ -38,7 +38,8 @@ jobs:
     name: Resolve immutable candidate request
     # Manual dispatch MUST target the trusted release-control branch;
     # no candidate/scratch branch may exercise the publishing control plane.
-    if: github.ref == 'refs/heads/release-control' || (github.event_name == 'pull_request' && github.base_ref == 'release-control' && github.event.pull_request.head.repo.full_name == github.repository)
+    # Temporary source-publication hold; restored with the exact new candidate request.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

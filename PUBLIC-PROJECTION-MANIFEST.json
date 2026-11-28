@@ -1,0 +1,385 @@
+{
+  "schemaVersion": 2,
+  "publicRepository": "mark-e-deyoung/open-space-duel",
+  "qualificationClass": "private-required",
+  "projectionPolicySha256": "4296ab467b4ac70f9643102891549f77ac362f70165cf8ac7996012d0cf9bc77",
+  "promotionPolicySha256": "74e2a70dbd76167478f1f51b91cb68c66cf453ff00a3b35d9f26c11235859744",
+  "publicVersion": "0.4.0",
+  "files": [
+    {
+      "path": "eslint.config.mjs",
+      "gitBlobSha1": "f056c2d683fe4e5b73636ec60f84bdaba301a71a",
+      "bytes": 2060
+    },
+    {
+      "path": "index.html",
+      "gitBlobSha1": "dd581d542e17f05fe6bc3b94a5b401428db4e73c",
+      "bytes": 4405
+    },
+    {
+      "path": "LICENSE",
+      "gitBlobSha1": "d70a37f90a39e35786fa17093f3f0f867f8dff33",
+      "bytes": 751
+    },
+    {
+      "path": "package-lock.json",
+      "gitBlobSha1": "04aaacae422e1d1018b068410017a0e75714e504",
+      "bytes": 245247
+    },
+    {
+      "path": "package.json",
+      "gitBlobSha1": "d285ea71cec930c5a26281b8af7ac78ccfa0d9f2",
+      "bytes": 1387
+    },
+    {
+      "path": "packages/osd-protocol/src/messages.ts",
+      "gitBlobSha1": "41ecb491b5ed65f841a925db56d4b8c2fe450916",
+      "bytes": 8176
+    },
+    {
+      "path": "PUBLIC-RELEASE-POLICY.txt",
+      "gitBlobSha1": "c45b9f7ebaf74131aa2f296a5abff29a82ed1900",
+      "bytes": 595
+    },
+    {
+      "path": "public/LICENSE.txt",
+      "gitBlobSha1": "d70a37f90a39e35786fa17093f3f0f867f8dff33",
+      "bytes": 751
+    },
+    {
+      "path": "public/THIRD_PARTY_NOTICES.txt",
+      "gitBlobSha1": "1aeaa52e56f7c35e34213a95424d3dbc15338d55",
+      "bytes": 13474
+    },
+    {
+      "path": "public/version.json",
+      "gitBlobSha1": "39a8c8647e641b9ee289ae10af899c1cdc76fa1e",
+      "bytes": 24
+    },
+    {
+      "path": "README.md",
+      "gitBlobSha1": "c41ac57967c2e441ff6343d6f235b9978d6159ec",
+      "bytes": 3299
+    },
+    {
+      "path": "src/game/audio/music.ts",
+      "gitBlobSha1": "0baa87c97a21d4e7e33baedfb860e5a46554e8e7",
+      "bytes": 8837
+    },
+    {
+      "path": "src/game/audio/sound.ts",
+      "gitBlobSha1": "91376682849a464a9d8e4183910cb9eed2cb76af",
+      "bytes": 6104
+    },
+    {
+      "path": "src/game/audio/tauntSounds.ts",
+      "gitBlobSha1": "05f1cb9c6dbf7d38e48b7e54a8a386fc761f265b",
+      "bytes": 250
+    },
+    {
+      "path": "src/game/engine/loop.ts",
+      "gitBlobSha1": "4aa730daae3fbf31fe54815977e87f721cf92900",
+      "bytes": 1284
+    },
+    {
+      "path": "src/game/engine/rng.ts",
+      "gitBlobSha1": "c8c22e4bbc6438e6d8b790f21689dfb0069c466f",
+      "bytes": 918
+    },
+    {
+      "path": "src/game/engine/state.ts",
+      "gitBlobSha1": "91073092fdec7b7e07be7dd8c948b905cbb5153a",
+      "bytes": 6898
+    },
+    {
+      "path": "src/game/engine/worldConfig.ts",
+      "gitBlobSha1": "e66a2e7bd6e1bd2eb9348b0c209d4389745268a0",
+      "bytes": 817
+    },
+    {
+      "path": "src/game/entities/asteroid.ts",
+      "gitBlobSha1": "f8e35482624aa3a9a24ff3754641508bad9dd011",
+      "bytes": 389
+    },
+    {
+      "path": "src/game/entities/booster.ts",
+      "gitBlobSha1": "928676e9315ab4904392d1e1c11464a64f082cf0",
+      "bytes": 1357
+    },
+    {
+      "path": "src/game/entities/gravityWell.ts",
+      "gitBlobSha1": "0c521e1b7ee339ffcb54a46efafa1ab686bde44e",
+      "bytes": 409
+    },
+    {
+      "path": "src/game/entities/planet.ts",
+      "gitBlobSha1": "4bc3623881793f5e66ff409e46bae3793280b18f",
+      "bytes": 321
+    },
+    {
+      "path": "src/game/entities/projectile.ts",
+      "gitBlobSha1": "c646a42c894eaac6fa9fbdda97b5bcd7d7d5543a",
+      "bytes": 672
+    },
+    {
+      "path": "src/game/entities/saucer.ts",
+      "gitBlobSha1": "22145e0f2b89ab48e93c12c15d4a549475a1c12c",
+      "bytes": 353
+    },
+    {
+      "path": "src/game/entities/ship.ts",
+      "gitBlobSha1": "7477c520e2dda19b28c1dce3758c9a84f7ffb135",
+      "bytes": 3978
+    },
+    {
+      "path": "src/game/entities/spaceSnake.ts",
+      "gitBlobSha1": "7b5e5d8bdcf8b7241273b2c69345acc9474b968d",
+      "bytes": 1398
+    },
+    {
+      "path": "src/game/entities/spaceStorm.ts",
+      "gitBlobSha1": "2b6d81f927ab6838d9c3c7e409df3c1161e52b46",
+      "bytes": 359
+    },
+    {
+      "path": "src/game/flightMode.ts",
+      "gitBlobSha1": "6a986740a9feb4c655dcd69568bf220fb4e311e1",
+      "bytes": 1312
+    },
+    {
+      "path": "src/game/flightSession.ts",
+      "gitBlobSha1": "7e8463df7e8a946627b5427cbb6683d103f981d4",
+      "bytes": 3195
+    },
+    {
+      "path": "src/game/inertialTurn.ts",
+      "gitBlobSha1": "8cd00b06be2683f7529ca29a0e4582e6a20b542d",
+      "bytes": 3778
+    },
+    {
+      "path": "src/game/input/control-map.json",
+      "gitBlobSha1": "258d8d60f7baf58a4d0517f9336add35ad6b586d",
+      "bytes": 1802
+    },
+    {
+      "path": "src/game/input/controlDocs.ts",
+      "gitBlobSha1": "67a13c1fe8828c0aeed39ea140a842248bcd4c5e",
+      "bytes": 1694
+    },
+    {
+      "path": "src/game/input/gamepad.ts",
+      "gitBlobSha1": "a2095a3f1e61c7ad0830f5052d647b5308c40cff",
+      "bytes": 7975
+    },
+    {
+      "path": "src/game/input/keyboard.ts",
+      "gitBlobSha1": "93e0bd5a1017cccefa2dbf3c7a6098588aef260b",
+      "bytes": 3414
+    },
+    {
+      "path": "src/game/net/lobby.ts",
+      "gitBlobSha1": "854670559b70350e3c5f7326a8f8010507c400b9",
+      "bytes": 5852
+    },
+    {
+      "path": "src/game/net/matchIdentity.ts",
+      "gitBlobSha1": "94e4a14c046614f26e3839d9cc329e76d91c9acf",
+      "bytes": 340
+    },
+    {
+      "path": "src/game/net/signaling.ts",
+      "gitBlobSha1": "c93b8b46cd2803d3f4fe47f567719cb29b8d20b7",
+      "bytes": 5024
+    },
+    {
+      "path": "src/game/net/sync.ts",
+      "gitBlobSha1": "67c0778a24f84fdc587d6baa287075dcf9041725",
+      "bytes": 21461
+    },
+    {
+      "path": "src/game/net/trystero.ts",
+      "gitBlobSha1": "dd58f147f345c354a5d89ed717e4e5f7fcbdc850",
+      "bytes": 6705
+    },
+    {
+      "path": "src/game/net/webrtc.ts",
+      "gitBlobSha1": "db28d5feadc93b6343d22271dd095cf678c30d76",
+      "bytes": 4847
+    },
+    {
+      "path": "src/game/render/canvas.ts",
+      "gitBlobSha1": "6088c89106372fde89d186dac803cde0af512ae0",
+      "bytes": 13602
+    },
+    {
+      "path": "src/game/systems/collision.ts",
+      "gitBlobSha1": "3625fef81df56ef377c665ae71101a7d12ce2afe",
+      "bytes": 22422
+    },
+    {
+      "path": "src/game/systems/physics.ts",
+      "gitBlobSha1": "d2870500f10d3887b94fb51608893ed38d797941",
+      "bytes": 29093
+    },
+    {
+      "path": "src/main.ts",
+      "gitBlobSha1": "91673dc115ed11db9364e66c44ac837b6a94771a",
+      "bytes": 50982
+    },
+    {
+      "path": "src/network/friends.ts",
+      "gitBlobSha1": "aebe29d8cd77c36ce8803b147a2f73db2baae686",
+      "bytes": 12541
+    },
+    {
+      "path": "src/network/passcodeClient.ts",
+      "gitBlobSha1": "1500091eac55d6c41db237b474b1b00d08e4f83e",
+      "bytes": 1861
+    },
+    {
+      "path": "src/network/peerV1Client.ts",
+      "gitBlobSha1": "5cc14a2e3ba4476daad48e816c25bf076fa39f3b",
+      "bytes": 5218
+    },
+    {
+      "path": "src/network/remoteDuelHost.ts",
+      "gitBlobSha1": "e49bf538685bc571d6d8b8f155cab2e065f41ad2",
+      "bytes": 6292
+    },
+    {
+      "path": "src/network/scoresClient.ts",
+      "gitBlobSha1": "fd34d8a2f9c25bc85306db1364f3be52635133c7",
+      "bytes": 7331
+    },
+    {
+      "path": "src/network/spectateClient.ts",
+      "gitBlobSha1": "c0733775a82bcda615c28fbfa0baf323a6031c3b",
+      "bytes": 2603
+    },
+    {
+      "path": "src/shared/README.md",
+      "gitBlobSha1": "bee1eb73540204b09f58251958a90d7ab533b3b8",
+      "bytes": 1176
+    },
+    {
+      "path": "src/sim/checksum.ts",
+      "gitBlobSha1": "10b9253e2e9fbc4bb9f9c905ccda521cfb1e1be9",
+      "bytes": 2292
+    },
+    {
+      "path": "src/sim/numeric.ts",
+      "gitBlobSha1": "58af8f3321e30d019629cc7eaf6cbec6da8a6c6f",
+      "bytes": 1686
+    },
+    {
+      "path": "src/sim/prng.ts",
+      "gitBlobSha1": "c3ed3379669824bb07c89dce5452ebaeda787d4d",
+      "bytes": 833
+    },
+    {
+      "path": "src/ui/controlCalibration.ts",
+      "gitBlobSha1": "43c9aad12763ae33b78b883bf2ea95b876553bd7",
+      "bytes": 19529
+    },
+    {
+      "path": "src/ui/dialogFocus.ts",
+      "gitBlobSha1": "f04bac8dc7075e9e5daea075b0cd16bf01e700ed",
+      "bytes": 1123
+    },
+    {
+      "path": "src/ui/friendsList.ts",
+      "gitBlobSha1": "e9bf648ae9389fc8a24c925f66c6fbdba22da2b0",
+      "bytes": 7215
+    },
+    {
+      "path": "src/ui/gameOverView.ts",
+      "gitBlobSha1": "a195ba54f202ec01c68e7a1692c61d3315c0ad06",
+      "bytes": 9255
+    },
+    {
+      "path": "src/ui/hud.ts",
+      "gitBlobSha1": "38bf5c4792c7f41d7246c25ea3261a26ef95ac14",
+      "bytes": 12047
+    },
+    {
+      "path": "src/ui/joypad.ts",
+      "gitBlobSha1": "de84c0c13deba9d3864f96071610464839be7f50",
+      "bytes": 26182
+    },
+    {
+      "path": "src/ui/keyedDom.ts",
+      "gitBlobSha1": "4ecf900badd058bcb8ac32331939507872f0dffd",
+      "bytes": 766
+    },
+    {
+      "path": "src/ui/leaderboardView.ts",
+      "gitBlobSha1": "d8d66c9964bdc6e3103819f62401baebfd2dcd22",
+      "bytes": 7049
+    },
+    {
+      "path": "src/ui/menu.css",
+      "gitBlobSha1": "8f29efbe8201d32ffe6d339134ad6813018b27a6",
+      "bytes": 5272
+    },
+    {
+      "path": "src/ui/menu.ts",
+      "gitBlobSha1": "b160faafcfcecf8544b77254accb9b4af3a67cd6",
+      "bytes": 79712
+    },
+    {
+      "path": "src/ui/menuSettings.ts",
+      "gitBlobSha1": "9fd61ffa9ab69a896339117f10d4462b6cecb14a",
+      "bytes": 2532
+    },
+    {
+      "path": "src/ui/overlay.ts",
+      "gitBlobSha1": "0727ac138127a739cfc8d0d32bb52a565814733e",
+      "bytes": 20214
+    },
+    {
+      "path": "src/ui/remoteDuelList.ts",
+      "gitBlobSha1": "cf5d685c1c70486d1c8a7ac8e8981eb7a0b793f7",
+      "bytes": 9107
+    },
+    {
+      "path": "src/ui/sideArt.ts",
+      "gitBlobSha1": "fa7268f92951ac80af157abc12d6f88bd602d667",
+      "bytes": 5096
+    },
+    {
+      "path": "src/ui/spectateView.ts",
+      "gitBlobSha1": "369ca6d83ba02208b005ca55666d9a87d16eedc2",
+      "bytes": 5039
+    },
+    {
+      "path": "src/utils/diagnostics.ts",
+      "gitBlobSha1": "d6d6aa60478519f6f4737aeafadfbbe4009446ed",
+      "bytes": 3491
+    },
+    {
+      "path": "src/utils/identity.ts",
+      "gitBlobSha1": "1e87204b918a1c42b083295ce896e4d951f9da2a",
+      "bytes": 1981
+    },
+    {
+      "path": "src/utils/telemetryCollector.ts",
+      "gitBlobSha1": "90bb885b38b359f026efa49ccbf396393a4cab34",
+      "bytes": 5078
+    },
+    {
+      "path": "tests/steering-energy.test.ts",
+      "gitBlobSha1": "4f42d805dbdd52c97800deb09e895cc147feffb1",
+      "bytes": 6975
+    },
+    {
+      "path": "tsconfig.json",
+      "gitBlobSha1": "a9f64e728673e82a0bd8bec8ac3d317d41687218",
+      "bytes": 595
+    },
+    {
+      "path": "vite.config.mts",
+      "gitBlobSha1": "5c4fed7ac458cc0dfe45986b83b0e57d0ec5b9f5",
+      "bytes": 646
+    }
+  ]
+}

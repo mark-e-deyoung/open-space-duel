@@ -131,23 +131,36 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
   const menu = page.getByTestId('main-menu');
   const survival = menu.getByRole('button', { name: 'SURVIVAL', exact: true });
   await expect(survival).toBeVisible();
+  const readFocus = () => survival.evaluate(el => {
+    const active = document.activeElement;
+    return { reached: active === el, tag: active?.tagName || '', id: active?.id || '',
+      testId: active?.getAttribute('data-testid') || '', role: active?.getAttribute('role') || '',
+      documentFocused: document.hasFocus(), insideInert: !!active?.closest('[inert]'),
+      insideMenu: !!active?.closest('[data-testid="main-menu"]') };
+  });
+  const initialFocus = await readFocus();
+  let backwardFocus = null;
+  if (initialFocus.reached) {
+    // Onboarding already focuses Survival. Exercise a real keyboard route back
+    // to it without assuming Tab wraps from the last page control in Firefox.
+    await page.keyboard.press('Shift+Tab');
+    await expect(survival, 'Backward Tab must leave the initially focused action').not.toBeFocused();
+    backwardFocus = await readFocus();
+    expect(backwardFocus.documentFocused && backwardFocus.insideMenu,
+      'Backward Tab must reach another menu control').toBe(true);
+  }
   let reached = false;
   const focusTrail = [];
   for (let i = 0; i < 80; i += 1) {
     await page.keyboard.press('Tab');
-    const focus = await survival.evaluate(el => {
-      const active = document.activeElement;
-      return { reached: active === el, tag: active?.tagName || '', id: active?.id || '',
-        testId: active?.getAttribute('data-testid') || '', role: active?.getAttribute('role') || '',
-        documentFocused: document.hasFocus(), insideInert: !!active?.closest('[inert]') };
-    });
+    const focus = await readFocus();
     focusTrail.push(focus);
     reached = focus.reached;
     if (reached) break;
   }
   // Bounded ordinary DOM diagnostics preserve the actual Tab sequence on failure.
   // No input values, links, network messages, or application internals are read.
-  console.log('PUBLIC_KEYBOARD_FOCUS ' + JSON.stringify({ browser: testInfo.project.name, focusTrail }));
+  console.log('PUBLIC_KEYBOARD_FOCUS ' + JSON.stringify({ browser: testInfo.project.name, initialFocus, backwardFocus, focusTrail }));
   expect(reached, 'A keyboard-only user must reach the main Survival action by Tab').toBe(true);
   await page.keyboard.press('Enter');
   if (await menu.isVisible()) {

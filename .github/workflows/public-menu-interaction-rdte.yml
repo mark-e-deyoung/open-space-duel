@@ -15,7 +15,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  target:
+    name: Verify intended deployment before launching browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.version.outputs.ready }}
+    steps:
+      - name: Check public deployment version
+        id: version
+        env:
+          EXPECTED_VERSION: '0.4.0'
+        run: |
+          set -euo pipefail
+          observed="$(curl --fail --silent --show-error --retry 2 -H 'Cache-Control: no-cache' 'https://mark-e-deyoung.github.io/open-space-duel/version.json?qualification=0.4.0' | jq -er '.version')"
+          printf 'Expected %s, observed %s\n' "$EXPECTED_VERSION" "$observed"
+          if [ "$observed" != "$EXPECTED_VERSION" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deployment not yet at intended version; browser qualification deferred, not passed."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
   browsers:
+    needs: target
+    if: needs.target.outputs.ready == 'true'
     name: ${{ matrix.browser }} onboarding and menu controls
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -35,12 +58,10 @@ jobs:
           npm init -y >/dev/null
           npm install --no-save --ignore-scripts @playwright/test@1.59.1
           npx playwright install --with-deps "${{ matrix.browser }}"
-      - name: Record currently published version before interaction checks
+      - name: Assert intended deployment before interaction checks
         run: |
           set -euo pipefail
-          curl --fail-with-body --silent --show-error \
-            https://mark-e-deyoung.github.io/open-space-duel/version.json
-          echo
+          curl --fail --silent --show-error -H 'Cache-Control: no-cache' 'https://mark-e-deyoung.github.io/open-space-duel/version.json?qualification=0.4.0' | jq -e '.version == "0.4.0"'
       - name: Observe and exercise public deployed menu
         env:
           DEPLOYED_BASE_URL: https://mark-e-deyoung.github.io/open-space-duel/
@@ -49,6 +70,12 @@ jobs:
           npx playwright test
           --config=.github/public-tests/playwright.config.cjs
           --project="${{ matrix.browser }}"
+          public-menu-interaction.spec.cjs
+      - name: Assert deployment version did not change
+        if: always()
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -H 'Cache-Control: no-cache' 'https://mark-e-deyoung.github.io/open-space-duel/version.json?qualification=0.4.0' | jq -e '.version == "0.4.0"'
       - name: Save public-only screenshots and failure traces
         if: always()
         uses: actions/upload-artifact@v7

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 export const repository = 'mark-e-deyoung/open-space-duel';
-export const approvedRequestSha256 = '123f4bb1440b0b7517e78ec68593c74da1b20fc6b7c4d83cde3ee389f6665719';
+export const approvedRequestSha256 = '6664b0b3cb26455de46ecff5814f96d22034c70788631d8a5e44151590df29c9';
 const fail = message => { throw new Error('exact source transport: ' + message); };
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const blobHash = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');

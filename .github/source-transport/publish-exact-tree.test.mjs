@@ -48,7 +48,7 @@ function fixture() {
 test('runtime pins exact approved one-shot request bytes, not merely its schema', () => {
   const bytes = fs.readFileSync(new URL('./request.json', import.meta.url));
   const value = parseApprovedRequest(bytes);
-  assert.equal(value.publicTreeSha1, 'b9f8eb01b8a9d3daa88be19ca7ab282adccf560c');
+  assert.equal(value.publicTreeSha1, '809d2711bf7dfe4cec7ffdf00839ddda20096fbd');
   for (const key of ['candidateRef', 'publicTreeSha1', 'publicManifestSha256', 'publicStageSha256']) {
     const changed = { ...value, [key]: key === 'candidateRef' ? 'candidate/other' : 'f'.repeat(key === 'publicTreeSha1' ? 40 : 64) };
     assert.throws(() => parseApprovedRequest(Buffer.from(JSON.stringify(changed) + '\n')), /one-shot request/);

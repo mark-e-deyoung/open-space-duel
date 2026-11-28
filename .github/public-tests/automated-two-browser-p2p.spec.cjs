@@ -65,6 +65,7 @@ for (const mode of ['arcade', 'inertial']) {
 
           await host.goto(base, { waitUntil: 'domcontentloaded' });
           await expect(host.getByTestId('main-menu')).toBeVisible();
+          await host.getByRole('tab', { name: 'MATCH RULES', exact: true }).click();
           await host.getByTestId('flight-model-select').selectOption(mode);
           await host.getByTestId('open-host-card-btn').click();
           await expect(host.getByTestId('host-manual-btn')).toBeVisible();

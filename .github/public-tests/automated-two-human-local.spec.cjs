@@ -16,10 +16,13 @@ async function newGame(page, model, p1, p2) {
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('main-menu')).toBeVisible();
+  await page.getByRole('tab', { name: 'MATCH RULES', exact: true }).click();
   await page.getByTestId('flight-model-select').selectOption(model);
   await expect(page.getByTestId('flight-model-select')).toHaveValue(model);
+  await page.getByRole('tab', { name: 'PILOT 1', exact: true }).click();
   await page.getByTestId('ship-card-' + p1).click();
   await expect(page.getByTestId('ship-card-' + p1)).toHaveClass(/active/);
+  await page.getByRole('tab', { name: 'PILOT 2', exact: true }).click();
   await page.getByTestId('p2-ship-card-' + p2).click();
   await expect(page.getByTestId('p2-ship-card-' + p2)).toHaveClass(/active/);
   await page.getByTestId('start-local-multi-btn').click();

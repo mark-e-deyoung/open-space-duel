@@ -23,6 +23,7 @@ on:
   pull_request:
     branches: [release-control]
     paths:
+      - .github/candidate-request.json
       - .github/workflows/public-candidate-lro.yml
       - .github/public-tests/**
 
@@ -38,8 +39,7 @@ jobs:
     name: Resolve immutable candidate request
     # Manual dispatch MUST target the trusted release-control branch;
     # no candidate/scratch branch may exercise the publishing control plane.
-    # Temporary source-publication hold; restored with the exact new candidate request.
-    if: ${{ false }}
+    if: github.ref == 'refs/heads/release-control' || (github.event_name == 'pull_request' && github.base_ref == 'release-control' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -49,7 +49,7 @@ jobs:
       promotion_manifest_sha: ${{ steps.resolve.outputs.promotion_manifest_sha }}
     steps:
       - name: Checkout trusted public control plane
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -117,18 +117,18 @@ jobs:
       bundle_sha256: ${{ steps.package.outputs.bundle_sha256 }}
     steps:
       - name: Checkout public harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           path: harness
           persist-credentials: false
       - name: Checkout exact sanitized candidate commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ needs.resolve-request.outputs.candidate_sha }}
           path: candidate
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22'
           cache: npm
@@ -233,7 +233,7 @@ jobs:
       - name: Verify packaged artifact independently
         run: node harness/.github/public-tests/verify-public-build.mjs build-artifact
       - name: Upload exact build artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: osd-spa-build
           path: |
@@ -253,13 +253,13 @@ jobs:
         browser: [chromium, firefox, webkit]
     steps:
       - name: Checkout public harness only
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           path: harness
           persist-credentials: false
       - name: Download exact build artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: osd-spa-build
           path: artifact
@@ -316,16 +316,16 @@ jobs:
         browser: [chromium, firefox, webkit]
     steps:
       - name: Checkout public harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           path: harness
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22'
       - name: Download exact qualified build artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: osd-spa-build
           path: artifact
@@ -366,7 +366,7 @@ jobs:
           
       - name: Retain gameplay evidence and first failures
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: local-${{ matrix.browser }}-gameplay
           path: harness/test-results/
@@ -390,16 +390,16 @@ jobs:
         host: [chromium, firefox]
     steps:
       - name: Checkout public harness
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           path: harness
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22'
       - name: Download exact qualified build artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: osd-spa-build
           path: artifact
@@ -460,13 +460,13 @@ jobs:
       pages: write
     steps:
       - name: Checkout trusted public control plane
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           path: harness
           persist-credentials: false
       - name: Download exact tested build artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: osd-spa-build
           path: artifact
@@ -478,7 +478,7 @@ jobs:
           test "$(node -p "require('./artifact/PUBLIC-BUILD-RECEIPT.json').publicCandidateSha")" = "${{ needs.resolve-request.outputs.candidate_sha }}"
           test "$(node -p "require('./artifact/PUBLIC-BUILD-RECEIPT.json').publicManifestSha256")" = "${{ needs.resolve-request.outputs.promotion_manifest_sha }}"
       - name: Checkout deployment branch
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: gh-pages
           path: deploy

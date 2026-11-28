@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "candidateRef": "candidate/osd-0.4.0-qualification-20261127",
-  "candidateCommitSha": "d4031750ea52653d92ac7a2fb0f0b49efbf67e8c",
+  "candidateRef": "candidate/osd-0.4.0-guest-slot-20261128",
+  "candidateCommitSha": "694a68767f4b836c1de8517514a8cd29cfd405ae",
   "browserIterations": 2,
-  "requestSequence": 13,
-  "purpose": "Qualify corrected local duel HUD and sanitized public release source; no deployment until gameplay acceptance"
+  "requestSequence": 16,
+  "purpose": "Qualify exact approved 0.4.0 source and build artifact across browser, local two-player and real P2P gameplay gates; production promotion remains independently gated"
 }

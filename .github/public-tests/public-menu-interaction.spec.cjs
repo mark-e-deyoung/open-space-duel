@@ -169,3 +169,80 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
   await expect(menu).toBeHidden();
   await page.screenshot({ path: testInfo.outputPath('keyboard-only-survival.png') });
 });
+
+
+// Bind the document and executable/style assets actually delivered to the browser,
+// including a second navigation in the same context. HTTP probes alone cannot do this.
+test('public browser consumes the qualified document and app assets on fresh and repeat navigation', async ({ page }, testInfo) => {
+  const { execFileSync } = require('node:child_process');
+  const { createHash } = require('node:crypto');
+  const path = require('node:path');
+  expect(process.env.RUNNER_TEMP, 'Canonical artifact directory is required').toBeTruthy();
+  const archive = path.join(process.env.RUNNER_TEMP, 'osd-canonical', 'osd-spa.tar.gz');
+  const manifest = JSON.parse(execFileSync('python3', [
+    path.join(__dirname, 'verify-served-release.py'), '--manifest', archive
+  ], { encoding: 'utf8' }));
+  const base = new URL('https://mark-e-deyoung.github.io/open-space-duel/');
+  const appAssets = Object.keys(manifest).filter(name =>
+    name.startsWith('assets/') && /\.(?:js|css)$/.test(name));
+  expect(appAssets.some(name => name.endsWith('.js')), 'Canonical app script is required').toBe(true);
+  expect(appAssets.some(name => name.endsWith('.css')), 'Canonical app stylesheet is required').toBe(true);
+
+  async function observeNavigation(label, navigate) {
+    const pending = [];
+    const observe = response => {
+      const url = new URL(response.url());
+      const kind = response.request().resourceType();
+      if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname) ||
+          !['document', 'script', 'stylesheet'].includes(kind)) return;
+      const name = decodeURIComponent(url.pathname.slice(base.pathname.length)) || 'index.html';
+      // Capture immediately; do not rely on resource timing metadata or an extra fetch.
+      pending.push((async () => {
+        try {
+          const body = await response.body();
+          return { name, kind, status: response.status(), serviceWorker: response.fromServiceWorker(),
+            size: body.length, sha256: createHash('sha256').update(body).digest('hex') };
+        } catch (error) {
+          return { name, kind, status: response.status(), error: String(error) };
+        }
+      })());
+    };
+    page.on('response', observe);
+    try {
+      await navigate();
+      await page.waitForLoadState('load');
+      await expect(page.getByTestId('main-menu')).toBeVisible();
+    } finally {
+      page.off('response', observe);
+    }
+    const observed = await Promise.all(pending);
+    await testInfo.attach('browser-consumed-' + label, {
+      body: JSON.stringify(observed, null, 2), contentType: 'application/json'
+    });
+    for (const row of observed) {
+      expect(row.error, label + ': body unavailable for ' + row.name).toBeUndefined();
+      expect(row.status, label + ': response status for ' + row.name).toBeGreaterThanOrEqual(200);
+      expect(row.status, label + ': response status for ' + row.name).toBeLessThan(400);
+      expect(manifest[row.name], label + ': unexpected application resource ' + row.name).toBeDefined();
+      expect([row.size, row.sha256], label + ': exact browser bytes for ' + row.name)
+        .toEqual(manifest[row.name]);
+    }
+    const names = new Set(observed.map(row => row.name));
+    for (const name of ['index.html', ...appAssets]) {
+      expect(names.has(name), label + ': required browser response ' + name).toBe(true);
+    }
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await observeNavigation('fresh', async () => {
+    await page.goto('?__osd_public_menu_rdte=browser-identity', { waitUntil: 'load' });
+    const dismiss = page.getByRole('button', { name: /got it/i });
+    await expect(dismiss).toBeVisible();
+    await dismiss.click();
+  });
+  await observeNavigation('repeat', async () => {
+    await page.reload({ waitUntil: 'load' });
+    const dismiss = page.getByRole('button', { name: /got it/i });
+    if (await dismiss.isVisible()) await dismiss.click();
+  });
+});

@@ -46,6 +46,36 @@ async function coarseConnectionState(page) {
   } catch { return { inspection: 'unavailable' }; }
 }
 
+async function coarseSurfaceState(page) {
+  if (!page || page.isClosed()) return { inspection: 'page-unavailable' };
+  try {
+    return await page.evaluate(() => {
+      const visible = element => !!element && element.getClientRects().length > 0 &&
+        getComputedStyle(element).visibility !== 'hidden';
+      const active = document.activeElement;
+      const canvas = document.getElementById('game-canvas');
+      const rect = canvas?.getBoundingClientRect();
+      const labels = [...document.querySelectorAll('[data-testid="propulsion-state"]')]
+        .map(element => element.textContent || '');
+      return {
+        documentFocused: document.hasFocus(),
+        visibility: document.visibilityState,
+        activeTag: active?.tagName || null,
+        focusInControl: !!active?.closest('button,input,select,textarea,a[href],[contenteditable]:not([contenteditable="false"]),[role="dialog"]'),
+        visibleDialogs: [...document.querySelectorAll('[role="dialog"]')].filter(visible).length,
+        menuVisible: visible(document.querySelector('[data-testid="main-menu"]')),
+        hudVisible: visible(document.querySelector('[data-testid="hud"]')),
+        canvasExposed: !!rect && [0.65, 0.75, 0.55, 0.85].some(xf =>
+          [0.35, 0.50, 0.65, 0.25, 0.75].some(yf =>
+            document.elementFromPoint(rect.left + rect.width * xf, rect.top + rect.height * yf) === canvas)),
+        propulsionCount: labels.length,
+        turnLeftVisible: labels.some(text => text.includes('TURN LEFT')),
+        turnRightVisible: labels.some(text => text.includes('TURN RIGHT')),
+      };
+    });
+  } catch { return { inspection: 'unavailable' }; }
+}
+
 function friendCard(page, id) {
   // IDs are obtained from the ordinary pilot-ID display and checked below.
   return page.locator('[data-testid="friend-card"][data-player-id="' + id + '"]');
@@ -130,16 +160,20 @@ for (const [hostEngine, guestEngine] of [['chromium', 'firefox'], ['firefox', 'c
       }));
 
       stage('both pilots control the live duel');
-      for (const [page, key, label] of [[host, 'ArrowLeft', 'TURN LEFT'], [guest, 'ArrowRight', 'TURN RIGHT']]) {
+      for (const [role, page, key, label] of [['host', host, 'ArrowLeft', 'TURN LEFT'], ['guest', guest, 'ArrowRight', 'TURN RIGHT']]) {
+        stage(role + ' gameplay focus');
         await focusGameplay(page);
+        stage(role + ' steering');
         await page.keyboard.down(key);
         try { await expect(page.getByTestId('propulsion-state')).toContainText(label); }
         finally { await page.keyboard.up(key); }
       }
+      stage('unselected observer remains outside duel');
       await host.waitForTimeout(800);
       await expect(observer.getByTestId('main-menu')).toBeVisible();
       await expect(observer.getByTestId('duel-invite-dialog')).toHaveCount(0);
       await expect(observer.getByTestId('hud')).toBeHidden();
+      stage('both duel surfaces remain connected');
       for (const page of [host, guest]) {
         await expect(page.getByTestId('hud')).toBeVisible();
         expect((await connectionStates(page)).some(pc => pc.connection === 'connected')).toBe(true);
@@ -150,7 +184,8 @@ for (const [hostEngine, guestEngine] of [['chromium', 'firefox'], ['firefox', 'c
     } catch (error) {
       const failureClass = error?.name === 'TimeoutError' ? 'TimeoutError' : 'AssertionOrRuntimeFailure';
       const connections = await Promise.all([host, guest, observer].map(coarseConnectionState));
-      console.error(JSON.stringify({ scenario: 'public-friend-invite', hostEngine, guestEngine, stage: currentStage, failureClass, connections, exceptions: errors }));
+      const surfaces = await Promise.all([host, guest, observer].map(coarseSurfaceState));
+      console.error(JSON.stringify({ scenario: 'public-friend-invite', hostEngine, guestEngine, stage: currentStage, failureClass, connections, surfaces, exceptions: errors }));
       throw new Error('Friend invite acceptance failed at ' + currentStage + ' (' + failureClass + ')');
     } finally {
       await hostContext?.close();

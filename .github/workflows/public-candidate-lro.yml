@@ -298,6 +298,7 @@ jobs:
           .github/public-tests/deployed-soak.spec.cjs
           .github/public-tests/public-rdte-viewport.spec.cjs
           .github/public-tests/rcs-gameplay.spec.cjs
+          .github/public-tests/public-menu-interaction.spec.cjs
       - name: Stop preview
         if: always()
         run: |

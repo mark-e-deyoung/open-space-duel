@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "candidateRef": "candidate/osd-0.4.0-final-20261128",
-  "candidateCommitSha": "9269d133cc8edf1d7f7f7597ee94fa7f8a7b371e",
+  "candidateRef": "candidate/osd-0.4.0-guest-slot-20261128",
+  "candidateCommitSha": "694a68767f4b836c1de8517514a8cd29cfd405ae",
   "browserIterations": 2,
-  "requestSequence": 15,
+  "requestSequence": 16,
   "purpose": "Qualify exact approved 0.4.0 source and build artifact across browser, local two-player and real P2P gameplay gates; production promotion remains independently gated"
 }

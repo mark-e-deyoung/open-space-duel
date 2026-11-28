@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     name: Verify approved public source tree
-    if: github.repository == 'mark-e-deyoung/open-space-duel' && github.event.pull_request.number == 36 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/gameplay-release-gates-20261127' && github.actor == 'mark-e-deyoung' && github.triggering_actor == 'mark-e-deyoung'
+    if: ${{ false }} # Retired after exact source publication
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -42,7 +42,7 @@ jobs:
   publish:
     name: Create immutable parentless public candidate
     needs: verify
-    if: github.repository == 'mark-e-deyoung/open-space-duel' && github.event.pull_request.number == 36 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/gameplay-release-gates-20261127' && github.actor == 'mark-e-deyoung' && github.triggering_actor == 'mark-e-deyoung'
+    if: ${{ false }} # Retired after exact source publication
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -65,7 +65,13 @@ test('public survival action is clickable after onboarding dismissal', async ({ 
   await dismiss.click();
   const survival = page.getByTestId('main-menu').getByRole('button', { name: 'SURVIVAL', exact: true });
   await expect(survival).toBeVisible();
+  const menu = page.getByTestId('main-menu');
   await survival.click();
+  if (await menu.isVisible()) {
+    // Some configurations use selection followed by explicit launch.
+    await survival.click();
+  }
+  await expect(menu, 'Pointer activation must leave the main menu').toBeHidden();
   await page.screenshot({ path: testInfo.outputPath('survival-click-' + testInfo.project.name + '.png'), fullPage: true });
 });
 
@@ -123,7 +129,16 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
 
   const dismiss = page.getByRole('button', { name: /got it/i });
   await expect(dismiss).toBeVisible();
-  await dismiss.click();
+  // Do not click, call focus(), or use locator.press(): those can mask a broken
+  // real keyboard route. Permit an initially focused dialog action.
+  let dismissReached = await dismiss.evaluate(el => document.activeElement === el);
+  for (let i = 0; i < 80 && !dismissReached; i += 1) {
+    await page.keyboard.press('Tab');
+    dismissReached = await dismiss.evaluate(el => document.activeElement === el);
+  }
+  expect(dismissReached, 'Onboarding dismissal must be reachable using only Tab').toBe(true);
+  await expect(dismiss).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(dismiss).toBeHidden();
 
   const menu = page.getByTestId('main-menu');
@@ -136,6 +151,14 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
     if (reached) break;
   }
   expect(reached, 'A keyboard-only user must reach the main Survival action by Tab').toBe(true);
+  await expect(survival).toBeFocused();
+  await expect(survival).toBeInViewport();
+  expect(await survival.evaluate(el => el.matches(':focus-visible')), 'Keyboard focus must match :focus-visible').toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('keyboard-focus-survival.png') });
+  await page.keyboard.press('Shift+Tab');
+  expect(await survival.evaluate(el => document.activeElement === el), 'Reverse traversal must leave Survival').toBe(false);
+  await page.keyboard.press('Tab');
+  await expect(survival).toBeFocused();
   await page.keyboard.press('Enter');
   if (await menu.isVisible()) {
     // The current first-player quick-launch contract can require a second

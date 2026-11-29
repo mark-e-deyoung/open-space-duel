@@ -576,3 +576,85 @@ for (const model of ['arcade','inertial']) {
     }
   });
 }
+
+
+// Black-box native keyboard pause/resume contract. Hold and repeat Escape
+// through actual animation frames; each physical key cycle toggles only once.
+// Exercise both public modes/models; never mutate game state through hooks.
+for (const model of ['arcade','inertial']) {
+  for (const mode of ['SURVIVAL','LOCAL DUEL']) {
+    test('public native pause input cycle '+model+' '+mode, async ({page},testInfo)=>{
+      await page.setViewportSize({width:1100,height:800});
+      const report={model,mode,browser:testInfo.project.name,phases:[],events:[],errors:[]};
+      page.on('pageerror',e=>report.errors.push(String(e)));
+      try {
+        await page.goto('?__osd_public_menu_rdte=pause-cycle-'+model+'-'+mode.replaceAll(' ','-'),{waitUntil:'domcontentloaded'});
+        await page.getByRole('button',{name:/got it/i}).click();
+        const menu=page.getByTestId('main-menu');
+        await menu.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+        const select=menu.getByTestId('flight-model-select');
+        await select.selectOption(model);
+        await expect(select).toHaveValue(model);
+        const launch=menu.getByRole('button',{name:mode,exact:true});
+        await launch.click();
+        if(await menu.isVisible()) await launch.click();
+        await expect(menu).toBeHidden();
+        const hud=page.getByTestId('hud');
+        await expect(hud.getByTestId('wave-display')).toBeVisible();
+        const banner=hud.getByTestId('paused-banner');
+        await expect(banner).toBeHidden();
+        // Gameplay focus, established with a real pointer interaction, not blur()
+        // or a forced synthetic focus event. Do not click on HUD controls.
+        await page.mouse.click(550,400);
+        const focus=await page.evaluate(()=>{
+          const el=document.activeElement;
+          return {tag:el?.tagName,id:el?.id,nativeControl:!!el?.closest('button,input,select,textarea,a[href],[contenteditable],[role="dialog"]')};
+        });
+        report.focus=focus;
+        expect(focus.nativeControl,'Gameplay focus must not belong to a native form control').toBe(false);
+        await page.evaluate(()=>{
+          window.__osdPublicPauseEvents=[];
+          for(const type of ['keydown','keyup']) window.addEventListener(type,e=>{
+            if(e.code==='Escape') window.__osdPublicPauseEvents.push({type,code:e.code,repeat:e.repeat,trusted:e.isTrusted});
+          },{capture:true,passive:true});
+        });
+        const sample=async(name,paused)=>{
+          const frames=await hud.evaluate(async root=>{
+            const samples=[];
+            for(let i=0;i<20;i++){
+              await new Promise(resolve=>requestAnimationFrame(resolve));
+              const el=root.querySelector('[data-testid="paused-banner"]');
+              samples.push(!!el&&el.getBoundingClientRect().width>0&&getComputedStyle(el).visibility!=='hidden'&&getComputedStyle(el).display!=='none');
+            }
+            return samples;
+          });
+          report.phases.push({name,paused,frames});
+          expect(frames.every(v=>v===paused),'Pause banner remains '+paused+' throughout '+name).toBe(true);
+          await page.screenshot({path:testInfo.outputPath('pause-'+name+'.png')});
+        };
+        await page.keyboard.down('Escape');
+        await expect(banner).toBeVisible();
+        await sample('held',true);
+        await page.keyboard.down('Escape'); // trusted native repeat while held
+        await sample('repeated',true);
+        await page.keyboard.up('Escape');
+        await sample('released',true);
+        await page.keyboard.down('Escape');
+        await expect(banner).toBeHidden();
+        await sample('resumed-held',false);
+        await page.keyboard.up('Escape');
+        await sample('resumed-released',false);
+        report.events=await page.evaluate(()=>window.__osdPublicPauseEvents.slice());
+        expect(report.events.filter(e=>e.trusted&&e.type==='keydown'&&!e.repeat)).toHaveLength(2);
+        expect(report.events.some(e=>e.trusted&&e.type==='keydown'&&e.repeat)).toBe(true);
+        expect(report.events.filter(e=>e.trusted&&e.type==='keyup')).toHaveLength(2);
+        expect(report.errors).toEqual([]);
+      } finally {
+        await page.keyboard.up('Escape').catch(()=>{});
+        report.events=await page.evaluate(()=>window.__osdPublicPauseEvents?.slice()||[]).catch(()=>[]);
+        console.log('PUBLIC_PAUSE_INPUT_CYCLE '+JSON.stringify(report));
+        await testInfo.attach('pause-input-cycle',{body:JSON.stringify(report,null,2),contentType:'application/json'});
+      }
+    });
+  }
+}

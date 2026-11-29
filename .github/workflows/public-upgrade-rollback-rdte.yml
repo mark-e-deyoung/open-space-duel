@@ -1,0 +1,175 @@
+name: Public OSD upgrade rollback RDTE
+
+on:
+  push:
+    branches: [rdte/osd-public-menu-interaction-20261028]
+    paths: [.github/workflows/public-upgrade-rollback-rdte.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: public-osd-upgrade-rollback
+  cancel-in-progress: false
+
+jobs:
+  transition:
+    name: ${{ matrix.browser }} public same-origin upgrade and rollback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ed917796a6f1bdf50a802143c68be4beff246929
+          path: prior-pages
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: osd-spa-build
+          run-id: '46178718677'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osd-canonical
+      - name: Stage exact public versions (no rebuild)
+        run: |
+          set -euo pipefail
+          test "$(git -C prior-pages rev-parse HEAD)" = ed917796a6f1bdf50a802143c68be4beff246929
+          python3 .github/public-tests/verify-served-release.py --manifest "$RUNNER_TEMP/osd-canonical/osd-spa.tar.gz" > "$RUNNER_TEMP/expected.json"
+          mkdir -p "$RUNNER_TEMP/osd-candidate" evidence
+          python3 - "$RUNNER_TEMP/osd-canonical/osd-spa.tar.gz" "$RUNNER_TEMP/osd-candidate" <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              archive.extractall(sys.argv[2], filter="data")
+          PY
+          jq -e '.version=="0.3.1"' prior-pages/version.json
+          jq -e '.version=="0.4.0"' "$RUNNER_TEMP/osd-candidate/version.json"
+      - name: Install public browser tooling
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --ignore-scripts @playwright/test@1.59.1
+          npx playwright install --with-deps "${{ matrix.browser }}"
+      - name: Observe warm same-origin upgrade and rollback without clearing browser state
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          node <<'JS'
+          const { chromium, firefox, webkit } = require('playwright');
+          const { createServer } = require('node:http');
+          const { createHash } = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const assert = require('node:assert/strict');
+          const hash = b => createHash('sha256').update(b).digest('hex');
+          const old = path.resolve('prior-pages');
+          const next = path.join(process.env.RUNNER_TEMP,'osd-candidate');
+          let root = old;
+          const requests = [];
+          const results = [];
+          const prefix = '/open-space-duel/';
+          const types = {'.html':'text/html; charset=utf-8','.js':'application/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.wasm':'application/wasm'};
+          const server = createServer((req,res)=>{
+            try {
+              const url = new URL(req.url,'http://localhost');
+              if (!url.pathname.startsWith(prefix)) {res.writeHead(404).end();return;}
+              const relative = decodeURIComponent(url.pathname.slice(prefix.length)) || 'index.html';
+              if (relative.startsWith('.') || relative.split('/').some(x=>x.startsWith('.'))) {res.writeHead(404).end();return;}
+              const filename = path.resolve(root,relative);
+              if (!filename.startsWith(root+path.sep) || !fs.statSync(filename).isFile()) {res.writeHead(404).end();return;}
+              const bytes=fs.readFileSync(filename);
+              const digest=hash(bytes);
+              const etag='"'+digest+'"';
+              // Explicit test policy, not a claim about Pages/CDN cache headers.
+              const cache=relative.startsWith('assets/')?'public, max-age=3600, immutable':'no-cache';
+              const status=req.headers['if-none-match']===etag?304:200;
+              requests.push({phase:path.basename(root),relative,status,etag,conditional:req.headers['if-none-match']||null});
+              res.writeHead(status,{'Content-Type':types[path.extname(filename)]||'application/octet-stream','Cache-Control':cache,'ETag':etag});
+              res.end(status===304?undefined:bytes);
+            } catch {res.writeHead(404).end();}
+          });
+          (async()=>{
+            let browser;
+            try {
+              await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+              const origin='http://127.0.0.1:'+server.address().port;
+              const url=origin+prefix;
+              browser=await ({chromium,firefox,webkit}[process.env.BROWSER]).launch();
+              const context=await browser.newContext({viewport:{width:900,height:700}});
+              const page=await context.newPage();
+              const errors=[];
+              page.on('pageerror',err=>errors.push(String(err)));
+              for(const [phase,version,dir] of [['old','0.3.1',old],['upgrade','0.4.0',next],['warm-repeat','0.4.0',next],['rollback','0.3.1',old]]){
+                root=dir;
+                const pending=[];
+                const observe=response=>{
+                  const u=new URL(response.url());
+                  if(u.origin!==origin || !u.pathname.startsWith(prefix))return;
+                  const kind=response.request().resourceType();
+                  if(!['document','script','stylesheet'].includes(kind))return;
+                  pending.push((async()=>{
+                    try {return {url:u.pathname,kind,status:response.status(),digest:hash(await response.body()),fromServiceWorker:response.fromServiceWorker()};}
+                    catch(error){return {url:u.pathname,kind,error:String(error)};}
+                  })());
+                };
+                page.on('response',observe);
+                const before=errors.length;
+                try {
+                  const response=phase==='old'?await page.goto(url,{waitUntil:'load'}):await page.reload({waitUntil:'load'});
+                  assert(response && response.status()<400,'navigation failed');
+                  await page.getByTestId('main-menu').waitFor({state:'visible',timeout:10000});
+                  const visible=await page.evaluate(async()=>{
+                    const metadata=await fetch('version.json',{cache:'no-cache'});
+                    return {
+                      version:(await metadata.json()).version,
+                      assets:[...document.querySelectorAll('script[src],link[rel="stylesheet"][href]')].map(e=>new URL(e.src||e.href,location.href).pathname),
+                      serviceWorkerController:!!navigator.serviceWorker?.controller,
+                      serviceWorkerScopes:navigator.serviceWorker?(await navigator.serviceWorker.getRegistrations()).map(r=>r.scope):[]
+                    };
+                  });
+                  const consumed=await Promise.all(pending);
+                  const expectedPaths=[prefix,...visible.assets];
+                  const mismatches=[];
+                  for(const pathname of expectedPaths){
+                    assert(pathname.startsWith(prefix),'nonlocal entry asset '+pathname);
+                    const rel=pathname.slice(prefix.length)||'index.html';
+                    const expected=hash(fs.readFileSync(path.join(dir,rel)));
+                    if(!consumed.some(x=>x.url===pathname&&x.digest===expected&&!x.fromServiceWorker))mismatches.push({pathname,expected,observed:consumed.filter(x=>x.url===pathname)});
+                  }
+                  const receipt={phase,version,visible,consumed,mismatches,pageErrors:errors.slice(before)};
+                  results.push(receipt);
+                  console.log(JSON.stringify(receipt));
+                  await page.screenshot({path:'evidence/'+phase+'.png'});
+                  assert.equal(visible.version,version,'browser-visible version');
+                  assert(visible.assets.some(p=>p.endsWith('.js')),'no application JS entry observed');
+                  assert.deepEqual(mismatches,[],'browser-consumed bytes must match selected public version');
+                  assert.equal(visible.serviceWorkerController,false);
+                  assert.deepEqual(visible.serviceWorkerScopes,[]);
+                  assert.deepEqual(receipt.pageErrors,[]);
+                } finally {page.off('response',observe);}
+              }
+            } finally {
+              fs.writeFileSync('evidence/transition.json',JSON.stringify({browser:process.env.BROWSER,results,requests},null,2));
+              if(browser)await browser.close();
+              server.close();
+            }
+          })().catch(error=>{console.error(error);process.exitCode=1;});
+          JS
+      - name: Retain public transition evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: osd-upgrade-rollback-${{ matrix.browser }}-${{ github.run_id }}
+          path: |
+            evidence/
+            ${{ runner.temp }}/expected.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -523,3 +523,56 @@ for (const model of ['arcade','inertial']) {
     });
   }
 }
+
+
+// Public automation identity contract during real local multiplayer.
+// Collect adverse evidence from both visible panels before assertions; never
+// resolve ambiguous IDs using .first()/.last() as that masks player identity.
+for (const model of ['arcade','inertial']) {
+  test('public local duel player panel identity '+model, async ({page},testInfo)=>{
+    await page.setViewportSize({width:1100,height:800});
+    const receipt={model,browser:testInfo.project.name,frames:[],errors:[]};
+    page.on('pageerror',e=>receipt.errors.push(String(e)));
+    try {
+      await page.goto('?__osd_public_menu_rdte=local-panel-identity-'+model,{waitUntil:'domcontentloaded'});
+      await page.getByRole('button',{name:/got it/i}).click();
+      const menu=page.getByTestId('main-menu');
+      await menu.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+      const select=menu.getByTestId('flight-model-select');
+      await select.selectOption(model);
+      await expect(select).toHaveValue(model);
+      const launch=menu.getByRole('button',{name:'LOCAL DUEL',exact:true});
+      await expect(launch).toBeVisible();
+      await launch.click();
+      if(await menu.isVisible()) await launch.click();
+      await expect(menu).toBeHidden();
+      const hud=page.getByTestId('hud');
+      await expect(hud).toBeVisible();
+      await expect(hud.getByTestId('wave-display')).toBeVisible();
+      receipt.frames=await hud.evaluate(async root=>{
+        const frames=[];
+        for(let i=0;i<20;i++){
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          const panels=Array.from(root.querySelectorAll('[data-testid="p1-stats"],[data-testid="p2-stats"]')).map(el=>{
+            const r=el.getBoundingClientRect();
+            return {id:el.getAttribute('data-testid'),text:el.textContent.trim(),
+              visible:r.width>0&&r.height>0&&getComputedStyle(el).visibility!=='hidden',x:r.x,width:r.width};
+          });
+          frames.push({frame:i+1,panels});
+        }
+        return frames;
+      });
+      await page.screenshot({path:testInfo.outputPath('local-duel-panel-identity.png')});
+      expect(receipt.frames.every(f=>f.panels.filter(p=>p.visible).length===2),
+        'Both player panels must be visible during actual local duel').toBe(true);
+      expect(receipt.frames.filter(f=>{
+        const visible=f.panels.filter(p=>p.visible);
+        return visible.filter(p=>p.id==='p1-stats').length!==1||visible.filter(p=>p.id==='p2-stats').length!==1;
+      }),'Each player must have a distinct stable automation locator').toEqual([]);
+      expect(receipt.errors,'No page errors during local duel').toEqual([]);
+    } finally {
+      console.log('PUBLIC_LOCAL_DUEL_PANEL_IDENTITY '+JSON.stringify(receipt));
+      await testInfo.attach('local-duel-panel-identity',{body:JSON.stringify(receipt,null,2),contentType:'application/json'});
+    }
+  });
+}

@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
-  "candidateRef": "candidate/rehearsal-positive-public-fixture-20260826-01",
-  "browserIterations": 1,
-  "requestSequence": 4,
-  "purpose": "security-negative-control: previously published public fixture must fail source QA-hook boundary before dependency install"
+  "candidateRef": "candidate/osd-0.4.0-guest-slot-20261128",
+  "candidateCommitSha": "694a68767f4b836c1de8517514a8cd29cfd405ae",
+  "browserIterations": 2,
+  "requestSequence": 16,
+  "purpose": "Qualify exact approved 0.4.0 source and build artifact across browser, local two-player and real P2P gameplay gates; production promotion remains independently gated"
 }

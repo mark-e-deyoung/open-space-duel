@@ -5,8 +5,9 @@ on:
     branches: [rdte/osd-public-menu-interaction-20261028]
     paths:
       - .github/workflows/public-menu-interaction-rdte.yml
-      - .github/public-tests/public-menu-interaction.spec.cjs
+      - .github/public-tests/exact-candidate-menu.rdte.cjs
       - .github/public-tests/verify-served-release.py
+      - .github/public-tests/exact-candidate-menu.config.cjs
 
 permissions:
   contents: read
@@ -94,9 +95,9 @@ jobs:
           SOAK_ITERATIONS: '1'
         run: >-
           npx playwright test
-          --config=.github/public-tests/playwright.config.cjs
+          --config=.github/public-tests/exact-candidate-menu.config.cjs
           --project="${{ matrix.browser }}"
-          public-menu-interaction.spec.cjs
+          exact-candidate-menu.rdte.cjs
       - name: Assert deployment version did not change
         if: always()
         run: |
@@ -110,7 +111,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: osd-public-menu-${{ matrix.browser }}-${{ github.run_id }}
-          path: test-results/
+          path: |
+            test-results/
+            .github/public-tests/test-results/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -165,9 +168,9 @@ jobs:
           SOAK_ITERATIONS: '1'
         run: >-
           npx playwright test
-          --config=.github/public-tests/playwright.config.cjs
+          --config=.github/public-tests/exact-candidate-menu.config.cjs
           --project="${{ matrix.browser }}"
-          public-menu-interaction.spec.cjs
+          exact-candidate-menu.rdte.cjs
       - name: Preserve isolated evidence (not production qualification)
         if: always()
         uses: actions/upload-artifact@v7

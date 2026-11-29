@@ -106,18 +106,23 @@ jobs:
               const context=await browser.newContext({viewport:{width:900,height:700}});
               const page=await context.newPage();
               const errors=[];
+              // Ledger is scoped to this one browser context and only populated by full body verification.
+              const verifiedBodies=new Map();
               page.on('pageerror',err=>errors.push(String(err)));
               for(const [phase,version,dir] of [['old','0.3.1',old],['upgrade','0.4.0',next],['warm-repeat','0.4.0',next],['rollback','0.3.1',old]]){
                 root=dir;
                 const pending=[];
+                const requestOffset=requests.length;
                 const observe=response=>{
                   const u=new URL(response.url());
                   if(u.origin!==origin || !u.pathname.startsWith(prefix))return;
                   const kind=response.request().resourceType();
                   if(!['document','script','stylesheet'].includes(kind))return;
                   pending.push((async()=>{
-                    try {return {url:u.pathname,kind,status:response.status(),digest:hash(await response.body()),fromServiceWorker:response.fromServiceWorker()};}
-                    catch(error){return {url:u.pathname,kind,error:String(error)};}
+                    const metadata={url:u.pathname,kind,status:response.status(),etag:response.headers()['etag']||null,fromServiceWorker:response.fromServiceWorker()};
+                    if(metadata.status===304)return {...metadata,bodyUnavailable:'HTTP 304 has no representation body'};
+                    try {return {...metadata,digest:hash(await response.body())};}
+                    catch(error){return {...metadata,error:String(error)};}
                   })());
                 };
                 page.on('response',observe);
@@ -138,13 +143,32 @@ jobs:
                   const consumed=await Promise.all(pending);
                   const expectedPaths=[prefix,...visible.assets];
                   const mismatches=[];
+                  const verification=[];
+                  const phaseRequests=requests.slice(requestOffset);
                   for(const pathname of expectedPaths){
                     assert(pathname.startsWith(prefix),'nonlocal entry asset '+pathname);
                     const rel=pathname.slice(prefix.length)||'index.html';
                     const expected=hash(fs.readFileSync(path.join(dir,rel)));
-                    if(!consumed.some(x=>x.url===pathname&&x.digest===expected&&!x.fromServiceWorker))mismatches.push({pathname,expected,observed:consumed.filter(x=>x.url===pathname)});
+                    const etag='"'+expected+'"';
+                    const observed=consumed.filter(x=>x.url===pathname);
+                    const direct=observed.find(x=>x.status===200&&x.digest===expected&&!x.fromServiceWorker);
+                    if(direct){
+                      verifiedBodies.set(pathname,expected);
+                      verification.push({pathname,expected,method:'browser-response-body'});
+                      continue;
+                    }
+                    // 304 contains no body by HTTP design. Count only a real, same-context
+                    // revalidation against the previously byte-verified representation.
+                    // Never relabel this as a new body hash or accept arbitrary missing bytes.
+                    const validator=observed.find(x=>x.status===304&&x.etag===etag&&!x.fromServiceWorker);
+                    const serverReceipt=phaseRequests.find(x=>x.relative===rel&&x.status===304&&x.etag===etag&&x.conditional===etag);
+                    if(validator&&serverReceipt&&verifiedBodies.get(pathname)===expected){
+                      verification.push({pathname,expected,method:'prior-body-plus-exact-304-etag'});
+                      continue;
+                    }
+                    mismatches.push({pathname,expected,observed,prior:verifiedBodies.get(pathname)||null,server:phaseRequests.filter(x=>x.relative===rel)});
                   }
-                  const receipt={phase,version,visible,consumed,mismatches,pageErrors:errors.slice(before)};
+                  const receipt={phase,version,visible,consumed,verification,phaseRequests,mismatches,pageErrors:errors.slice(before)};
                   results.push(receipt);
                   console.log(JSON.stringify(receipt));
                   await page.screenshot({path:'evidence/'+phase+'.png'});

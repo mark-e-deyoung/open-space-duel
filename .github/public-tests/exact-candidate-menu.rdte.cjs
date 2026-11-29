@@ -317,3 +317,68 @@ test('public browser consumes the qualified document and app assets on fresh and
     if (await dismiss.isVisible()) await dismiss.click();
   });
 });
+
+
+// True touch capability, not merely a narrow desktop viewport. Read-only
+// public menu checks; no lobby creation, external invitations or backend writes.
+for (const viewport of [{width:390,height:844}, {width:568,height:320}]) {
+  test('public touch setup target census '+viewport.width+'x'+viewport.height, async ({browser}, testInfo) => {
+    const context = await browser.newContext({viewport, hasTouch:true, reducedMotion:'reduce'});
+    const page = await context.newPage();
+    const evidence = [];
+    const violations = [];
+    try {
+      await page.goto(new URL('?__osd_public_menu_rdte=touch-census', process.env.DEPLOYED_BASE_URL || 'https://mark-e-deyoung.github.io/open-space-duel/').href);
+      await expect(page.getByRole('button',{name:/got it/i})).toBeVisible();
+      await page.getByRole('button',{name:/got it/i}).tap();
+      const menu = page.getByTestId('main-menu');
+      await expect(menu).toBeVisible();
+      expect(await page.evaluate(()=>navigator.maxTouchPoints)).toBeGreaterThan(0);
+      await expect(menu.getByRole('button',{name:'LOCAL DUEL',exact:true})).toHaveCount(0);
+      const sections = [
+        ['PILOT 1', ['regen-callsign-btn','stat-focus-slider']],
+        ['MATCH RULES', ['preset-select','music-profile-select','density-slider','flight-model-select','series-select']],
+        ['ONLINE', ['host-match-btn','host-manual-btn','manual-invite-input','join-manual-btn','add-friend-btn','leaderboard-btn']]
+      ];
+      for (const [section, ids] of sections) {
+        const tab = menu.getByRole('tab',{name:section,exact:true});
+        await tab.tap();
+        await expect(tab).toHaveAttribute('aria-selected','true');
+        const panel = menu.getByRole('tabpanel',{name:section,exact:true});
+        await expect(panel).toBeVisible();
+        for (const id of ids) {
+          const control = panel.getByTestId(id);
+          const count = await control.count();
+          if (count !== 1) {
+            evidence.push({section,id,count});
+            violations.push(id+': expected exactly one target, found '+count);
+            continue;
+          }
+          if (!(await control.isVisible())) {
+            evidence.push({section,id,visible:false});
+            violations.push(id+': not visible in selected panel');
+            continue;
+          }
+          await control.scrollIntoViewIfNeeded();
+          const row = await control.evaluate(el=>{
+            const r=el.getBoundingClientRect();
+            const x=r.x+r.width/2,y=r.y+r.height/2;
+            const hit=document.elementFromPoint(x,y);
+            return {width:el.offsetWidth,height:el.offsetHeight,rect:r.toJSON(),
+              centerHit:!!hit&&(hit===el||el.contains(hit)),disabled:el.matches(':disabled')};
+          });
+          evidence.push({section,id,...row});
+          if(row.width<44||row.height<44) violations.push(id+': '+row.width+'x'+row.height+' CSS px');
+          if(!row.centerHit) violations.push(id+': center obscured after scrolling');
+        }
+        await page.screenshot({path:testInfo.outputPath('touch-'+section.replaceAll(' ','-')+'.png')});
+      }
+    } finally {
+      const report={browser:testInfo.project.name,viewport,evidence,violations};
+      console.log('PUBLIC_TOUCH_TARGET_CENSUS '+JSON.stringify(report));
+      await testInfo.attach('touch-target-census',{body:JSON.stringify(report,null,2),contentType:'application/json'});
+      await context.close();
+    }
+    expect(violations,'44 CSS px project goal and center hit-testing (not WCAG certification)').toEqual([]);
+  });
+}

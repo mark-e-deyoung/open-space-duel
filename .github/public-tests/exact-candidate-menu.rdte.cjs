@@ -658,3 +658,74 @@ for (const model of ['arcade','inertial']) {
     });
   }
 }
+
+
+// Public visual regression: observe the transient, real initial-spawn HUD label
+// against the real fullscreen control. No game-state injection or private hooks.
+for (const model of ['arcade','inertial']) {
+  for (const viewport of [{width:390,height:844},{width:568,height:320}]) {
+    test('public mobile respawn label separation '+model+' '+viewport.width+'x'+viewport.height, async ({browser},testInfo)=>{
+      const context=await browser.newContext({viewport,hasTouch:true,reducedMotion:'reduce'});
+      const page=await context.newPage();
+      const report={model,viewport,browser:testInfo.project.name,frames:[],errors:[]};
+      page.on('pageerror',e=>report.errors.push(String(e)));
+      try {
+        const base=process.env.DEPLOYED_BASE_URL || 'https://mark-e-deyoung.github.io/open-space-duel/';
+        await page.goto(new URL('?__osd_public_menu_rdte=respawn-layout',base).href);
+        await page.getByRole('button',{name:/got it/i}).tap();
+        const menu=page.getByTestId('main-menu');
+        await menu.getByRole('tab',{name:'MATCH RULES',exact:true}).tap();
+        const select=menu.getByTestId('flight-model-select');
+        await select.selectOption(model);
+        await expect(select).toHaveValue(model);
+        await menu.getByRole('tab',{name:'PILOT 1',exact:true}).tap();
+        // Start observing before launch so a short-lived initial spawn status
+        // cannot be missed by a slow browser or by later locator waits.
+        await page.evaluate(()=>{
+          window.__osdPublicRespawnFrames=[];
+          const rect=e=>{
+            const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+            return r.width>0&&r.height>0&&s.visibility==='visible'&&s.display!=='none'&&s.opacity!=='0'?r.toJSON():null;
+          };
+          const sample=()=>{
+            const root=document.querySelector('[data-testid="hud"]');
+            if(root&&rect(root)){
+              const button=root.querySelector('[data-testid="fullscreen-btn"]');
+              const control=button&&rect(button);
+              const labels=Array.from(root.querySelectorAll('div,span')).filter(e=>e.childElementCount===0&&/^(?:✨\s*)?RESPAWN$/i.test(e.textContent.trim())).map(e=>{
+                if(!rect(e))return null;
+                const range=document.createRange();range.selectNodeContents(e);
+                const r=range.getBoundingClientRect();
+                return r.width>0&&r.height>0?r.toJSON():null;
+              }).filter(Boolean);
+              if(labels.length&&window.__osdPublicRespawnFrames.length<120){
+                const overlaps=control?labels.map(r=>Math.max(0,Math.min(r.right,control.right)-Math.max(r.left,control.left))*Math.max(0,Math.min(r.bottom,control.bottom)-Math.max(r.top,control.top))):[];
+                window.__osdPublicRespawnFrames.push({control,labels,overlaps});
+              }
+            }
+            requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        });
+        const launch=menu.getByRole('button',{name:'SURVIVAL',exact:true});
+        await launch.tap();
+        if(await menu.isVisible())await launch.tap();
+        await expect(menu).toBeHidden();
+        await expect(page.getByTestId('hud').getByTestId('wave-display')).toBeVisible();
+        await expect.poll(()=>page.evaluate(()=>window.__osdPublicRespawnFrames.length),{timeout:3500}).toBeGreaterThan(0);
+        await page.screenshot({path:testInfo.outputPath('mobile-initial-respawn.png')});
+        report.frames=await page.evaluate(()=>window.__osdPublicRespawnFrames.slice());
+        report.fullscreenPresent=report.frames.some(f=>f.control);
+        report.overlapFrames=report.frames.filter(f=>f.overlaps.some(area=>area>0));
+        expect(report.fullscreenPresent,'Fullscreen capability not observed: separation is not qualified on this browser').toBe(true);
+        expect(report.overlapFrames,'Visible respawn glyph bounds must not intersect fullscreen control').toEqual([]);
+        expect(report.errors).toEqual([]);
+      } finally {
+        report.frames=await page.evaluate(()=>window.__osdPublicRespawnFrames?.slice()||[]).catch(()=>[]);
+        console.log('PUBLIC_RESPAWN_LAYOUT '+JSON.stringify(report));
+        await testInfo.attach('respawn-layout',{body:JSON.stringify(report,null,2),contentType:'application/json'});
+        await context.close();
+      }
+    });
+  }
+}

@@ -399,3 +399,56 @@ for (const viewport of [{width:390,height:844}, {width:568,height:320}]) {
     expect(violations,'44 CSS px project goal and center hit-testing (not WCAG certification)').toEqual([]);
   });
 }
+
+
+// In-game controls must retain identity and focus across HUD refreshes.
+// This is a bounded public DOM observation, not a synthetic game-state hook.
+// Explicit focus establishes the starting condition; it is not a claim of
+// keyboard-only traversal (qualified independently in the menu).
+for (const model of ['arcade', 'inertial']) {
+  test('public in-game sound control retains focus during '+model+' gameplay', async ({page}, testInfo) => {
+    await page.setViewportSize({width:900,height:700});
+    await page.goto('?__osd_public_menu_rdte=hud-focus-'+model, {waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:/got it/i}).click();
+    const menu=page.getByTestId('main-menu');
+    await menu.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+    const select=menu.getByTestId('flight-model-select');
+    await select.selectOption(model);
+    await expect(select).toHaveValue(model);
+    await menu.getByRole('tab',{name:'PILOT 1',exact:true}).click();
+    await menu.getByRole('button',{name:'SURVIVAL',exact:true}).click();
+    await expect(menu).toBeHidden();
+    const hud=page.getByTestId('hud');
+    await expect(hud).toBeVisible();
+    await expect(hud.getByTestId('wave-display')).toBeVisible();
+    await expect(hud.getByTestId('hud-sound-btn')).toBeVisible();
+    const receipt=await page.evaluate(async()=>{
+      const hud=document.querySelector('[data-testid="hud"]');
+      const selector='[data-testid="hud-sound-btn"]';
+      const original=hud.querySelector(selector);
+      original.focus();
+      const initialFocused=document.activeElement===original;
+      const frames=[];
+      let mutations=0;
+      const observer=new MutationObserver(records=>{mutations+=records.length;});
+      observer.observe(hud,{childList:true,subtree:true,attributes:true,characterData:true});
+      try {
+        for(let i=0;i<20;i++){
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          const current=hud.querySelector(selector);
+          frames.push({frame:i+1,connected:original.isConnected,sameNode:current===original,
+            focused:document.activeElement===current,controlCount:hud.querySelectorAll(selector).length,
+            activeId:document.activeElement?.id||null});
+        }
+        return {initialFocused,mutations,frames};
+      } finally {observer.disconnect();}
+    });
+    console.log('PUBLIC_HUD_FOCUS '+JSON.stringify({model,browser:testInfo.project.name,...receipt}));
+    await testInfo.attach('hud-focus-'+model,{body:JSON.stringify(receipt,null,2),contentType:'application/json'});
+    await page.screenshot({path:testInfo.outputPath('hud-focus-'+model+'.png')});
+    expect(receipt.initialFocused,'Precondition: sound control accepts focus').toBe(true);
+    expect(receipt.mutations,'HUD must refresh during observation').toBeGreaterThan(0);
+    expect(receipt.frames.filter(f=>!f.connected||!f.sameNode||!f.focused||f.controlCount!==1),
+      'Unrelated HUD updates must not replace the focused sound control or lose focus').toEqual([]);
+  });
+}

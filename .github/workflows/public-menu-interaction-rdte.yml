@@ -1,0 +1,191 @@
+name: Public OSD menu interaction RDTE
+
+on:
+  push:
+    branches: [rdte/osd-public-menu-interaction-20261028]
+    paths:
+      - .github/workflows/public-menu-interaction-rdte.yml
+      - .github/public-tests/exact-candidate-menu.rdte.cjs
+      - .github/public-tests/verify-served-release.py
+      - .github/public-tests/exact-candidate-menu.config.cjs
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: public-osd-menu-interaction-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  target:
+    name: Verify intended deployment before launching browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.version.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Download existing canonical public bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: osd-spa-build
+          run-id: '46178718677'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osd-canonical
+      - name: Verify canonical bundle identity and synthetic mismatch rejection
+        run: |
+          set -euo pipefail
+          python3 .github/public-tests/verify-served-release.py --self-test
+          python3 .github/public-tests/verify-served-release.py --manifest "$RUNNER_TEMP/osd-canonical/osd-spa.tar.gz"
+      - name: Check public deployment version
+        id: version
+        env:
+          EXPECTED_VERSION: '0.4.0'
+        run: |
+          set -euo pipefail
+          observed="$(curl --fail --silent --show-error --retry 2 -H 'Cache-Control: no-cache' 'https://mark-e-deyoung.github.io/open-space-duel/version.json?qualification=0.4.0' | jq -er '.version')"
+          printf 'Expected %s, observed %s\n' "$EXPECTED_VERSION" "$observed"
+          if [ "$observed" != "$EXPECTED_VERSION" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deployment not yet at intended version; browser qualification deferred, not passed."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+  browsers:
+    needs: target
+    if: needs.target.outputs.ready == 'true'
+    name: ${{ matrix.browser }} onboarding and menu controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Download existing canonical public bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: osd-spa-build
+          run-id: '46178718677'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osd-canonical
+      - name: Install PUBLIC Playwright only
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --ignore-scripts @playwright/test@1.59.1
+          npx playwright install --with-deps "${{ matrix.browser }}"
+      - name: Assert intended deployment before interaction checks
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -H 'Cache-Control: no-cache' 'https://mark-e-deyoung.github.io/open-space-duel/version.json?qualification=0.4.0' | jq -e '.version == "0.4.0"'
+      - name: Verify exact served assets before interactions
+        run: python3 .github/public-tests/verify-served-release.py --served "$RUNNER_TEMP/osd-canonical/osd-spa.tar.gz"
+      - name: Observe and exercise public deployed menu
+        env:
+          DEPLOYED_BASE_URL: https://mark-e-deyoung.github.io/open-space-duel/
+          SOAK_ITERATIONS: '1'
+        run: >-
+          npx playwright test
+          --config=.github/public-tests/exact-candidate-menu.config.cjs
+          --project="${{ matrix.browser }}"
+          exact-candidate-menu.rdte.cjs
+      - name: Assert deployment version did not change
+        if: always()
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -H 'Cache-Control: no-cache' 'https://mark-e-deyoung.github.io/open-space-duel/version.json?qualification=0.4.0' | jq -e '.version == "0.4.0"'
+      - name: Verify exact served assets after interactions
+        if: always()
+        run: python3 .github/public-tests/verify-served-release.py --served "$RUNNER_TEMP/osd-canonical/osd-spa.tar.gz"
+      - name: Save public-only screenshots and failure traces
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: osd-public-menu-${{ matrix.browser }}-${{ github.run_id }}
+          path: |
+            test-results/
+            .github/public-tests/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  isolated-candidate:
+    name: ${{ matrix.browser }} isolated exact-artifact interaction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Download original public canonical bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: osd-spa-build
+          run-id: '46178718677'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/osd-canonical
+      - name: Verify bundle and stage on runner-local origin (no rebuild)
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/osd-canonical/osd-spa.tar.gz"
+          python3 .github/public-tests/verify-served-release.py --manifest "$archive" > "$RUNNER_TEMP/expected.json"
+          mkdir -p "$RUNNER_TEMP/isolated-site/open-space-duel"
+          python3 - "$archive" "$RUNNER_TEMP/isolated-site/open-space-duel" <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              archive.extractall(sys.argv[2], filter="data")
+          PY
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory "$RUNNER_TEMP/isolated-site" > "$RUNNER_TEMP/isolated-http.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/isolated-http.pid"
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4173/open-space-duel/version.json | jq -e '.version == "0.4.0"'; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Install public browser tooling
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --ignore-scripts @playwright/test@1.59.1
+          npx playwright install --with-deps "${{ matrix.browser }}"
+      - name: Exercise exact candidate using public interaction harness
+        env:
+          DEPLOYED_BASE_URL: http://127.0.0.1:4173/open-space-duel/
+          SOAK_ITERATIONS: '1'
+        run: >-
+          npx playwright test
+          --config=.github/public-tests/exact-candidate-menu.config.cjs
+          --project="${{ matrix.browser }}"
+          exact-candidate-menu.rdte.cjs
+      - name: Preserve isolated evidence (not production qualification)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: osd-isolated-candidate-${{ matrix.browser }}-${{ github.run_id }}
+          path: |
+            test-results/
+            .github/public-tests/test-results/
+            ${{ runner.temp }}/expected.json
+            ${{ runner.temp }}/isolated-http.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Stop runner-local HTTP server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/isolated-http.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/isolated-http.pid")" || true
+          fi

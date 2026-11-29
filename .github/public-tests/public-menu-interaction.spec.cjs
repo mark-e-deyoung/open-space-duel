@@ -94,8 +94,34 @@ test('public compact landscape geometry does not obscure config behind title or 
   console.log('PUBLIC_INITIAL_SETUP_TAB ' + JSON.stringify(await menu.getByRole('tab', { selected: true }).allTextContents()));
   await pilot.click();
   await expect(pilot).toHaveAttribute('aria-selected', 'true');
-  const heading = menu.getByRole('tabpanel', { name: 'PILOT 1', exact: true }).getByRole('heading', { name: 'PILOT 1 CONFIG' });
-  const slider = menu.getByTestId('stat-focus-slider');
+  // Resolve the actual controlled panel independently of its accessible name.
+  // Report semantic failures separately, so a naming defect cannot prevent
+  // measurement of physical overlap or conceal a product defect.
+  await expect(pilot).toHaveAttribute('aria-controls', 'setup-panel-0');
+  const panel = menu.locator('#setup-panel-0');
+  const panelState = await menu.evaluate(el => ({
+    tabs: Array.from(el.querySelectorAll('[role=tab]')).map(t => ({
+      id: t.id, text: t.textContent, selected: t.getAttribute('aria-selected'),
+      controls: t.getAttribute('aria-controls')
+    })),
+    panels: Array.from(el.querySelectorAll('.menu-card')).map(p => ({
+      id: p.id, role: p.getAttribute('role'), labelledby: p.getAttribute('aria-labelledby'),
+      hidden: p.getAttribute('aria-hidden'), inert: p.inert,
+      headings: Array.from(p.querySelectorAll('h1,h2,h3,[role=heading]')).map(h => h.textContent),
+      rect: p.getBoundingClientRect().toJSON()
+    }))
+  }));
+  console.log('PUBLIC_SETUP_PANEL_STATE ' + JSON.stringify(panelState));
+  await testInfo.attach('setup-panel-state', { body: JSON.stringify(panelState, null, 2), contentType: 'application/json' });
+  await expect(panel).toHaveCount(1);
+  await expect.soft(panel).toHaveAttribute('role', 'tabpanel');
+  await expect.soft(panel).toHaveAttribute('aria-labelledby', 'setup-tab-0');
+  await expect.soft(panel).toHaveAttribute('aria-hidden', 'false');
+  expect.soft(await panel.evaluate(el => el.inert), 'Selected panel must not be inert').toBe(false);
+  await expect.soft(panel).toHaveAccessibleName('PILOT 1', { timeout: 3000 });
+  const heading = panel.locator('h2').filter({ hasText: /^PILOT 1 CONFIG$/ });
+  await expect.soft(heading).toHaveAccessibleName('PILOT 1 CONFIG', { timeout: 3000 });
+  const slider = panel.getByTestId('stat-focus-slider');
   const launch = menu.getByTestId('start-local-btn').locator('..');
   await expect(title).toBeVisible();
   await expect(heading).toBeVisible();

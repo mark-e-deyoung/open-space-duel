@@ -182,7 +182,9 @@ test('public browser consumes the qualified document and app assets on fresh and
   const manifest = JSON.parse(execFileSync('python3', [
     path.join(__dirname, 'verify-served-release.py'), '--manifest', archive
   ], { encoding: 'utf8' }));
-  const base = new URL('https://mark-e-deyoung.github.io/open-space-duel/');
+  const base = new URL(process.env.DEPLOYED_BASE_URL || 'https://mark-e-deyoung.github.io/open-space-duel/');
+  // The only alternative is the isolated exact-artifact runner origin.
+  expect(['https://mark-e-deyoung.github.io/open-space-duel/', 'http://127.0.0.1:4173/open-space-duel/']).toContain(base.href);
   const appAssets = Object.keys(manifest).filter(name =>
     name.startsWith('assets/') && /\.(?:js|css)$/.test(name));
   expect(appAssets.some(name => name.endsWith('.js')), 'Canonical app script is required').toBe(true);

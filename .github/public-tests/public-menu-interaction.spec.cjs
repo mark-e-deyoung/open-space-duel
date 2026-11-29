@@ -31,7 +31,7 @@ for (const viewport of viewports) {
 
     const menu = page.getByTestId('main-menu');
     await expect(menu).toBeVisible();
-    for (const title of ['SURVIVAL', 'LOCAL DUEL', 'DUEL']) {
+    for (const title of ['SURVIVAL', 'LOCAL DUEL', 'ONLINE DUEL']) {
       const control = menu.getByRole('button', { name: title, exact: true });
       await expect(control).toBeVisible();
       const bounds = await control.boundingBox();
@@ -87,7 +87,14 @@ test('public compact landscape geometry does not obscure config behind title or 
   await expect(dismiss).toBeHidden();
   const menu = page.getByTestId('main-menu');
   const title = menu.getByTestId('game-title');
-  const heading = menu.getByRole('heading', { name: 'PILOT 1 CONFIG' });
+  // Setup is a tabbed interface; explicitly enter the panel being measured.
+  // Record initial selection separately rather than treating an inert panel as visible.
+  const pilot = menu.getByRole('tab', { name: 'PILOT 1', exact: true });
+  await expect(pilot).toBeVisible();
+  console.log('PUBLIC_INITIAL_SETUP_TAB ' + JSON.stringify(await menu.getByRole('tab', { selected: true }).allTextContents()));
+  await pilot.click();
+  await expect(pilot).toHaveAttribute('aria-selected', 'true');
+  const heading = menu.getByRole('tabpanel', { name: 'PILOT 1', exact: true }).getByRole('heading', { name: 'PILOT 1 CONFIG' });
   const slider = menu.getByTestId('stat-focus-slider');
   const launch = menu.getByTestId('start-local-btn').locator('..');
   await expect(title).toBeVisible();
@@ -144,12 +151,27 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
   const menu = page.getByTestId('main-menu');
   const survival = menu.getByRole('button', { name: 'SURVIVAL', exact: true });
   await expect(survival).toBeVisible();
-  let reached = false;
-  for (let i = 0; i < 80; i += 1) {
-    await page.keyboard.press('Tab');
-    reached = await survival.evaluate(el => document.activeElement === el);
-    if (reached) break;
+  // Preserve the genuine keyboard gate; capture the actual focus sequence on
+  // success or failure to distinguish browser traversal from app focus resets.
+  const focusTrace = [];
+  async function recordFocus(step) {
+    focusTrace.push(await page.evaluate(step => {
+      const el = document.activeElement;
+      return { step, tag: el?.tagName, id: el?.id, role: el?.getAttribute('role'),
+        label: el?.getAttribute('aria-label'), tabIndex: el?.tabIndex,
+        inert: !!el?.closest('[inert]'), selected: Array.from(document.querySelectorAll('[role=tab][aria-selected=true]')).map(t => t.id),
+        documentHasFocus: document.hasFocus() };
+    }, step));
   }
+  await recordFocus(0);
+  let reached = await survival.evaluate(el => document.activeElement === el);
+  for (let i = 1; i <= 80 && !reached; i += 1) {
+    await page.keyboard.press('Tab');
+    await recordFocus(i);
+    reached = await survival.evaluate(el => document.activeElement === el);
+  }
+  await testInfo.attach('keyboard-focus-traversal', { body: JSON.stringify(focusTrace, null, 2), contentType: 'application/json' });
+  console.log('PUBLIC_KEYBOARD_FOCUS ' + JSON.stringify(focusTrace));
   expect(reached, 'A keyboard-only user must reach the main Survival action by Tab').toBe(true);
   await expect(survival).toBeFocused();
   await expect(survival).toBeInViewport();

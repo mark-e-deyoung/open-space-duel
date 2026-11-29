@@ -452,3 +452,74 @@ for (const model of ['arcade', 'inertial']) {
       'Unrelated HUD updates must not replace the focused sound control or lose focus').toEqual([]);
   });
 }
+
+
+// Exercise the public mobile in-game input surface, not just setup menus.
+// Trusted native tap delivery and release feedback are distinct from proof of
+// sustained thrust/fire, multitouch, sensor permission, or physical hardware.
+for (const model of ['arcade','inertial']) {
+  for (const viewport of [{width:390,height:844},{width:568,height:320}]) {
+    test('public mobile gameplay controls '+model+' '+viewport.width+'x'+viewport.height, async ({browser},testInfo)=>{
+      const context=await browser.newContext({viewport,hasTouch:true,reducedMotion:'reduce'});
+      const page=await context.newPage();
+      const report={model,viewport,browser:testInfo.project.name,controls:[],events:[],errors:[]};
+      page.on('pageerror',e=>report.errors.push(String(e)));
+      try {
+        const base=process.env.DEPLOYED_BASE_URL || 'https://mark-e-deyoung.github.io/open-space-duel/';
+        await page.goto(new URL('?__osd_public_menu_rdte=mobile-play',base).href);
+        await page.getByRole('button',{name:/got it/i}).tap();
+        const menu=page.getByTestId('main-menu');
+        await menu.getByRole('tab',{name:'MATCH RULES',exact:true}).tap();
+        const select=menu.getByTestId('flight-model-select');
+        await select.selectOption(model);
+        await expect(select).toHaveValue(model);
+        await menu.getByRole('tab',{name:'PILOT 1',exact:true}).tap();
+        await menu.getByRole('button',{name:'SURVIVAL',exact:true}).tap();
+        if(await menu.isVisible()) await menu.getByRole('button',{name:'SURVIVAL',exact:true}).tap();
+        await expect(menu).toBeHidden();
+        await expect(page.getByTestId('hud').getByTestId('wave-display')).toBeVisible();
+        const joy=page.getByTestId('joypad-container');
+        await expect(joy).toBeVisible();
+        await page.evaluate(()=>{
+          window.__osdPublicJoyEvents=[];
+          for(const type of ['touchstart','touchend','pointerdown','pointerup']) {
+            document.addEventListener(type,e=>{
+              const target=e.target?.closest?.('[data-testid]');
+              window.__osdPublicJoyEvents.push({type,id:target?.getAttribute('data-testid')||null,
+                trusted:e.isTrusted,pointerType:e.pointerType||null});
+            },{capture:true,passive:true});
+          }
+        });
+        const failures=[];
+        for(const id of ['joy-fire-btn','joy-alt-btn','joy-shield-btn']) {
+          const control=joy.getByTestId(id);
+          await expect(control).toHaveCount(1);
+          await expect(control).toBeVisible();
+          const row=await control.evaluate(el=>{
+            const r=el.getBoundingClientRect();
+            const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+            return {rect:r.toJSON(),inside:r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
+              centerHit:hit===el||el.contains(hit),name:el.textContent,disabled:el.disabled};
+          });
+          report.controls.push({id,...row});
+          if(row.rect.width<44||row.rect.height<44||!row.inside||!row.centerHit||row.disabled) failures.push(id+': geometry or enabled-state violation');
+          if(row.centerHit&&row.inside&&!row.disabled) {
+            await control.tap();
+            await expect(control).toHaveCSS('transform','matrix(1, 0, 0, 1, 0, 0)');
+            report.events=await page.evaluate(()=>window.__osdPublicJoyEvents.slice());
+            for(const type of ['touchstart','touchend']) {
+              if(!report.events.some(e=>e.id===id&&e.type===type&&e.trusted)) failures.push(id+': missing trusted '+type);
+            }
+          }
+        }
+        await page.screenshot({path:testInfo.outputPath('mobile-gameplay-controls.png')});
+        expect(failures,'Mobile gameplay controls must be visible, reachable and receive/release trusted touch').toEqual([]);
+        expect(report.errors,'No page errors during mobile gameplay').toEqual([]);
+      } finally {
+        console.log('PUBLIC_MOBILE_GAMEPLAY '+JSON.stringify(report));
+        await testInfo.attach('mobile-gameplay-controls',{body:JSON.stringify(report,null,2),contentType:'application/json'});
+        await context.close();
+      }
+    });
+  }
+}

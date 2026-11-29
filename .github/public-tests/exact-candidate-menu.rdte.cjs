@@ -327,13 +327,30 @@ for (const viewport of [{width:390,height:844}, {width:568,height:320}]) {
     const page = await context.newPage();
     const evidence = [];
     const violations = [];
+    let capabilities = null;
+    let touchEvents = [];
     try {
       await page.goto(new URL('?__osd_public_menu_rdte=touch-census', process.env.DEPLOYED_BASE_URL || 'https://mark-e-deyoung.github.io/open-space-duel/').href);
       await expect(page.getByRole('button',{name:/got it/i})).toBeVisible();
+      capabilities = await page.evaluate(()=>{
+        window.__publicTouchObservation=[];
+        for(const type of ['touchstart','pointerdown']) document.addEventListener(type,e=>{
+          window.__publicTouchObservation.push({type:e.type,trusted:e.isTrusted,pointerType:e.pointerType||null});
+        },{capture:true,passive:true});
+        return {maxTouchPoints:navigator.maxTouchPoints,hasTouchStart:'ontouchstart' in window,
+          coarse:matchMedia('(pointer: coarse)').matches,anyCoarse:matchMedia('(any-pointer: coarse)').matches};
+      });
       await page.getByRole('button',{name:/got it/i}).tap();
+      touchEvents = await page.evaluate(()=>window.__publicTouchObservation.slice());
       const menu = page.getByTestId('main-menu');
       await expect(menu).toBeVisible();
-      expect(await page.evaluate(()=>navigator.maxTouchPoints)).toBeGreaterThan(0);
+      // Match the public application's actual touch detection contract, while
+      // requiring a genuine trusted input event independently. Do not spoof
+      // missing browser capabilities or silently count a desktop path as touch.
+      expect(touchEvents.some(e=>e.trusted&&(e.type==='touchstart'||e.pointerType==='touch')),
+        'Native tap must deliver a trusted touch input event').toBe(true);
+      expect(capabilities.hasTouchStart||capabilities.maxTouchPoints>0,
+        'Browser must advertise at least one product-recognized touch capability').toBe(true);
       await expect(menu.getByRole('button',{name:'LOCAL DUEL',exact:true})).toHaveCount(0);
       const sections = [
         ['PILOT 1', ['regen-callsign-btn','stat-focus-slider']],
@@ -374,7 +391,7 @@ for (const viewport of [{width:390,height:844}, {width:568,height:320}]) {
         await page.screenshot({path:testInfo.outputPath('touch-'+section.replaceAll(' ','-')+'.png')});
       }
     } finally {
-      const report={browser:testInfo.project.name,viewport,evidence,violations};
+      const report={browser:testInfo.project.name,viewport,capabilities,touchEvents,evidence,violations};
       console.log('PUBLIC_TOUCH_TARGET_CENSUS '+JSON.stringify(report));
       await testInfo.attach('touch-target-census',{body:JSON.stringify(report,null,2),contentType:'application/json'});
       await context.close();

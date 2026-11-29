@@ -31,6 +31,10 @@ for (const viewport of viewports) {
 
     const menu = page.getByTestId('main-menu');
     await expect(menu).toBeVisible();
+    if (viewport.height > viewport.width) {
+      const panel = menu.getByRole('tabpanel', { name: 'PILOT 1', exact: true });
+      await expect(panel.getByRole('heading', { name: 'PILOT 1 CONFIG', exact: true })).toBeVisible();
+    }
     for (const title of ['SURVIVAL', 'LOCAL DUEL', 'ONLINE DUEL']) {
       const control = menu.getByRole('button', { name: title, exact: true });
       await expect(control).toBeVisible();
@@ -119,38 +123,55 @@ test('public compact landscape geometry does not obscure config behind title or 
   await expect.soft(panel).toHaveAttribute('aria-hidden', 'false');
   expect.soft(await panel.evaluate(el => el.inert), 'Selected panel must not be inert').toBe(false);
   await expect.soft(panel).toHaveAccessibleName('PILOT 1', { timeout: 3000 });
+  // Compact landscape intentionally removes the duplicate h2 (menu.css).
+  // The selected tab is the visible and accessible section title instead.
+  // Measure that title AND the first actual config control, not a hidden h2.
   const heading = panel.locator('h2').filter({ hasText: /^PILOT 1 CONFIG$/ });
-  await expect.soft(heading).toHaveAccessibleName('PILOT 1 CONFIG', { timeout: 3000 });
+  await expect(heading).toHaveCount(1);
+  await expect.soft(heading).toBeHidden();
+  await expect.soft(pilot).toHaveAccessibleName('PILOT 1');
+  const tabBar = menu.getByRole('tablist', { name: 'Game setup' });
+  const firstControl = panel.getByRole('button', { name: 'Generate a new pilot call sign' });
   const slider = panel.getByTestId('stat-focus-slider');
   const launch = menu.getByTestId('start-local-btn').locator('..');
   await expect(title).toBeVisible();
-  await expect(heading).toBeVisible();
+  await expect(pilot).toBeVisible();
+  await expect(firstControl).toBeVisible();
   await expect(slider).toBeVisible();
-  // In a short landscape viewport, the heading and slider cannot both be
-  // on-screen at once. Validate the heading at the TOP scroll position,
-  // then center the slider and validate that it clears the fixed launcher.
-  const [titleBox, headingBox] = await Promise.all([
-    title.boundingBox(), heading.boundingBox()
+  const [titleBox, tabBox, tabBarBox, firstBox, initialLaunchBox] = await Promise.all([
+    title.boundingBox(), pilot.boundingBox(), tabBar.boundingBox(),
+    firstControl.boundingBox(), launch.boundingBox()
   ]);
+  const centerHit = locator => locator.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !!hit && (hit === el || el.contains(hit));
+  });
+  const initialHit = { tab: await centerHit(pilot), firstControl: await centerHit(firstControl) };
   await slider.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
   await expect(slider).toBeInViewport();
-  const [sliderBox, launchBox] = await Promise.all([
-    slider.boundingBox(), launch.boundingBox()
+  const [sliderBox, launchBox, scrolledTabBarBox] = await Promise.all([
+    slider.boundingBox(), launch.boundingBox(), tabBar.boundingBox()
   ]);
-  expect(titleBox).not.toBeNull();
-  expect(headingBox).not.toBeNull();
-  expect(sliderBox).not.toBeNull();
-  expect(launchBox).not.toBeNull();
+  const sliderHit = await centerHit(slider);
   const geometry = {
-    browser: testInfo.project.name,
-    viewport: { width: 568, height: 320 },
-    title: titleBox, pilotHeading: headingBox, tuningSlider: sliderBox, launchBar: launchBox
+    browser: testInfo.project.name, viewport: { width: 568, height: 320 },
+    title: titleBox, pilotTab: tabBox, tabBar: tabBarBox, firstControl: firstBox,
+    initialLaunchBar: initialLaunchBox, tuningSlider: sliderBox, launchBar: launchBox,
+    scrolledTabBar: scrolledTabBarBox, initialHit, sliderHit
   };
   console.log('PUBLIC_LANDSCAPE_GEOMETRY ' + JSON.stringify(geometry));
+  await testInfo.attach('landscape-geometry', { body: JSON.stringify(geometry, null, 2), contentType: 'application/json' });
   await page.screenshot({ path: testInfo.outputPath('landscape-before-assert.png'), fullPage: true });
-  // Both are intentionally soft: preserve the independent first failures.
-  expect.soft(headingBox.y, 'Pilot heading must be below game title').toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  for (const b of [titleBox, tabBox, tabBarBox, firstBox, initialLaunchBox, sliderBox, launchBox, scrolledTabBarBox]) expect(b).not.toBeNull();
+  expect.soft(tabBox.y, 'Visible section title must clear game title').toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  expect.soft(firstBox.y, 'First config control must clear tabs').toBeGreaterThanOrEqual(tabBarBox.y + tabBarBox.height);
+  expect.soft(firstBox.y + firstBox.height, 'First config control must clear launcher').toBeLessThanOrEqual(initialLaunchBox.y);
+  expect.soft(sliderBox.y, 'Tuning control must clear tabs').toBeGreaterThanOrEqual(scrolledTabBarBox.y + scrolledTabBarBox.height);
   expect.soft(sliderBox.y + sliderBox.height, 'Tuning control must remain above bottom launcher').toBeLessThanOrEqual(launchBox.y);
+  expect.soft(initialHit.tab, 'Selected tab center must be unobscured').toBe(true);
+  expect.soft(initialHit.firstControl, 'First config control center must be unobscured').toBe(true);
+  expect.soft(sliderHit, 'Tuning control center must be unobscured').toBe(true);
 });
 
 

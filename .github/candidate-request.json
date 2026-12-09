@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "candidateRef": "candidate/osd-0.4.0-hud-fix-20261209",
-  "candidateCommitSha": "85b4fc3e4afb61656b94314c0b4e6ce23fd114f7",
+  "candidateRef": "candidate/osd-0.4.0-hud-fix-20261209-r2",
+  "candidateCommitSha": "0d849e98944b3a2a8f77c09a4225d92ddbf42d68",
   "browserIterations": 2,
-  "requestSequence": 17,
+  "requestSequence": 18,
   "purpose": "Qualify exact approved 0.4.0 HUD-corrected source and build artifact across browser, local two-player, mobile HUD geometry/hit-region, and real P2P gameplay gates; production promotion remains independently gated"
 }

@@ -155,7 +155,8 @@ for (const [hostEngine, guestEngine] of [['chromium', 'firefox'], ['firefox', 'c
       await Promise.all([host, guest].map(async page => {
         await expect(page.getByTestId('main-menu')).toBeHidden({ timeout: 45_000 });
         await expect(page.getByTestId('hud')).toBeVisible();
-        await expect(page.getByTestId('p1-stats')).toHaveCount(2);
+        await expect(page.getByTestId('p1-stats')).toHaveCount(1);
+        await expect(page.getByTestId('p2-stats')).toHaveCount(1);
         expect((await connectionStates(page)).some(pc => pc.connection === 'connected')).toBe(true);
       }));
 

@@ -299,6 +299,7 @@ jobs:
           .github/public-tests/public-rdte-viewport.spec.cjs
           .github/public-tests/rcs-gameplay.spec.cjs
           .github/public-tests/public-menu-interaction.spec.cjs
+          .github/public-tests/public-hud-controls.spec.cjs
       - name: Retain public browser UI evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

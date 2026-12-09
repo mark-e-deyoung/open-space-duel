@@ -29,7 +29,8 @@ async function newGame(page, model, p1, p2) {
   await expect(page.getByTestId('main-menu')).toBeHidden();
   await expect(page.locator('#game-canvas')).toBeVisible();
   await expect(page.getByTestId('hud')).toBeVisible();
-  await expect(page.getByTestId('p1-stats')).toHaveCount(2);
+  await expect(page.getByTestId('p1-stats')).toHaveCount(1);
+  await expect(page.getByTestId('p2-stats')).toHaveCount(1);
   await expect(page.getByTestId('hud')).toContainText('PILOT 2');
   await focusGameplay(page);
   return errors;
@@ -70,7 +71,7 @@ async function observePaidTurn(page, player, key, direction) {
       if (bars.length !== 2 || samples.length >= 600) return;
       samples.push(bars.map(el => ({
         energy: Number.parseFloat(el.nextElementSibling?.firstElementChild?.style.width || 'NaN'),
-        propulsion: el.parentElement?.querySelector('[data-testid="propulsion-state"]')?.textContent || ''
+        propulsion: el.parentElement?.querySelector('[data-testid="p1-propulsion-state"], [data-testid="p2-propulsion-state"]')?.textContent || ''
       })));
     };
     const observer = new MutationObserver(sample);
@@ -124,7 +125,8 @@ for (const model of models) {
           const errors = await newGame(page, model, p1, p2);
           const p1Turn = await observePaidTurn(page, 0, 'a', 'TURN LEFT');
           // Ensure the first command has ended before observing the second.
-          await expect(page.getByTestId('propulsion-state')).toHaveCount(0);
+          await expect(page.getByTestId('p1-propulsion-state')).toHaveCount(0);
+          await expect(page.getByTestId('p2-propulsion-state')).toHaveCount(0);
           const p2Turn = await observePaidTurn(page, 1, 'ArrowRight', 'TURN RIGHT');
           // Combined human input: independent thrust, yaw and weapons.
           await pressFor(page, ['w', 'ArrowUp', 'd', 'ArrowLeft'], 350);

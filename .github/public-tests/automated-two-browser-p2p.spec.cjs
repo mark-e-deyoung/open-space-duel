@@ -103,7 +103,8 @@ for (const mode of ['arcade', 'inertial']) {
           for (const page of [host, guest]) {
             await expect(page.locator('#game-canvas')).toBeVisible();
             await expect(page.getByTestId('hud')).toBeVisible();
-            await expect(page.getByTestId('p1-stats')).toHaveCount(2);
+            await expect(page.getByTestId('p1-stats')).toHaveCount(1);
+            await expect(page.getByTestId('p2-stats')).toHaveCount(1);
             await focusGameplay(page);
           }
 

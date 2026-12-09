@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "candidateRef": "candidate/osd-0.4.0-guest-slot-20261128",
-  "candidateCommitSha": "694a68767f4b836c1de8517514a8cd29cfd405ae",
+  "candidateRef": "candidate/osd-0.4.0-hud-fix-20261209",
+  "candidateCommitSha": "85b4fc3e4afb61656b94314c0b4e6ce23fd114f7",
   "browserIterations": 2,
-  "requestSequence": 16,
-  "purpose": "Qualify exact approved 0.4.0 source and build artifact across browser, local two-player and real P2P gameplay gates; production promotion remains independently gated"
+  "requestSequence": 17,
+  "purpose": "Qualify exact approved 0.4.0 HUD-corrected source and build artifact across browser, local two-player, mobile HUD geometry/hit-region, and real P2P gameplay gates; production promotion remains independently gated"
 }

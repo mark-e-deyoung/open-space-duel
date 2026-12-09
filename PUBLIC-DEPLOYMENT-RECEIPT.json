@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "publicRepository": "mark-e-deyoung/open-space-duel",
+  "status": "release-qualified",
+  "operation": "release",
+  "qualificationClass": "private-required",
+  "publicCandidateSha": "0d849e98944b3a2a8f77c09a4225d92ddbf42d68",
+  "publicManifestSha256": "24bfb47dbd58640a6966f4a327304086e34b896c0b84020bdca4fd7d7e1e461c",
+  "projectionPolicySha256": "0566c9a93219374564215cb0c733c60e1c5dc204856d89e635d5ffd2dca73d29",
+  "promotionPolicySha256": "74e2a70dbd76167478f1f51b91cb68c66cf453ff00a3b35d9f26c11235859744",
+  "bundleSha256": "03d589743f034ff3f8b6a04b31f73a597c1985cc2eb55fcc90e2acc902899499",
+  "publicWorkflowSha": "d6b621bc0a309852b30968d61c53d38f39537b62",
+  "workflowRunId": 48354024062,
+  "workflowRunAttempt": 1,
+  "artifactId": 16309111510,
+  "artifactArchiveSha256": "b42d01117d850286e578dceccb92902fe7b6f694bb82f5477195269a16539425",
+  "buildReceiptSha256": "463e799fe600099e6a02895661980ffd6f5d58bd8a92f10b895aad2d97243888",
+  "promotionControlSha": "c152878224f1876aaafc70f2825e560cad9f604b",
+  "previousDeploymentHead": "ed917796a6f1bdf50a802143c68be4beff246929",
+  "approvedGateCount": 10,
+  "approvalSha256": "f1639cbd247178b4540e9f883052e944284e5b79c290fb10117aeeb8c0034297",
+  "promotionRequest": {
+    "schemaVersion": 1,
+    "eventName": "workflow_dispatch",
+    "publicRepository": "mark-e-deyoung/open-space-duel",
+    "promotionControlSha": "c152878224f1876aaafc70f2825e560cad9f604b",
+    "workflowRef": "mark-e-deyoung/open-space-duel/.github/workflows/public-promote-exact.yml@refs/heads/release-control",
+    "workflowSha": "c152878224f1876aaafc70f2825e560cad9f604b",
+    "actor": "mark-e-deyoung",
+    "actorId": 1854350,
+    "triggeringActor": "mark-e-deyoung",
+    "approvalSha256": "f1639cbd247178b4540e9f883052e944284e5b79c290fb10117aeeb8c0034297",
+    "requestPath": null,
+    "requestSha256": null,
+    "requestBytes": null
+  },
+  "promotionRunId": 48356658282,
+  "promotionRunAttempt": 1,
+  "files": [
+    {
+      "path": ".nojekyll",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "404.html",
+      "bytes": 4536,
+      "sha256": "425fc778f6275b1f9e77961ba52b1f8fc44c9e2ea987e4c806b9011179cd2dc9"
+    },
+    {
+      "path": "LICENSE.txt",
+      "bytes": 751,
+      "sha256": "0f3f0515f323d220cb0c6b0d1256859fb688661cc88cd7ecda470efe4625570e"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.txt",
+      "bytes": 13474,
+      "sha256": "510649dd3095646406b655a4d27070247cbbd8d441f12a1ba67eaee5e52c66a3"
+    },
+    {
+      "path": "assets/index-BikCCCZ8.css",
+      "bytes": 4583,
+      "sha256": "99cb57d4f922fc4ded82d9e2f797ee3b6c64002f7e3ef813d4d5de0238b3ac9e"
+    },
+    {
+      "path": "assets/index-C6Vy0YEH.js",
+      "bytes": 378313,
+      "sha256": "b316df508ce0a3a079eefe070a8d6a59c64c50c11bd4b135ac5e95a45ddf393d"
+    },
+    {
+      "path": "index.html",
+      "bytes": 4536,
+      "sha256": "425fc778f6275b1f9e77961ba52b1f8fc44c9e2ea987e4c806b9011179cd2dc9"
+    },
+    {
+      "path": "version.json",
+      "bytes": 25,
+      "sha256": "da9da2c003b8eee13e6a8b295dadb7e37740a6616eadf890d60a353cc33d37d1"
+    }
+  ]
+}

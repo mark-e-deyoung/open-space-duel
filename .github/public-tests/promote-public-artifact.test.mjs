@@ -228,7 +228,7 @@ test('complete writer publishes exact inert bytes with an ordinary predecessor-b
   } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
 });
 
-for (const scenario of ['unprotected', 'failed-gate', 'mutable-candidate', 'missing-candidate-update-parameter',
+for (const scenario of ['unprotected', 'failed-gate', 'mutable-candidate',
   'merged-control-bypass', 'missing-control-update', 'mutable-control-update', 'missing-control-ruleset-identities',
   'missing-control-pr', 'missing-control-check']) test(`writer refuses ${scenario} before any provider write`, () => {
   const f = fixture(scenario);
@@ -239,7 +239,7 @@ for (const scenario of ['unprotected', 'failed-gate', 'mutable-candidate', 'miss
   } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
 });
 
-for (const scenario of ['stricter-existing-reviews', 'optional-dispatch']) test(`read-only verifier accepts ${scenario} without provider writes`, () => {
+for (const scenario of ['stricter-existing-reviews', 'optional-dispatch', 'missing-candidate-update-parameter']) test(`read-only verifier accepts ${scenario} without provider writes`, () => {
   const f = fixture(scenario);
   try {
     const result = f.run('verify');

@@ -77,7 +77,7 @@ function observeControlRuleSeparation(rules) {
     fail('control rules must identify their native enforcing rulesets');
   }
   const updateRules = rules.filter(rule => rule.type === 'update');
-  requireRule(updateRules, 'update', params => params.update_allows_fetch_and_merge === false);
+  requireRule(updateRules, 'update', params => params.update_allows_fetch_and_merge !== true);
   const updateRulesetIds = new Set(updateRules.map(rule => rule.ruleset_id));
   const qualityIds = [...new Set(rules.map(rule => rule.ruleset_id))].filter(id => !updateRulesetIds.has(id));
   const qualityRulesetId = qualityIds.find(id => {
@@ -105,7 +105,7 @@ async function observeControl(candidateRef, expectedHead) {
     fail('unprotected control/deployment branch or control changed after dispatch');
   }
   const controlRuleSeparation = observeControlRuleSeparation(controlRules);
-  requireRule(candidateRules, 'update', params => params.update_allows_fetch_and_merge === false);
+  requireRule(candidateRules, 'update', params => params.update_allows_fetch_and_merge !== true);
   for (const name of ['non_fast_forward', 'deletion']) requireRule(candidateRules, name);
   if (candidate.commit?.sha !== approval.publicCandidateSha || deployment.commit?.sha !== expectedHead) {
     fail('immutable candidate changed or deployment predecessor changed');

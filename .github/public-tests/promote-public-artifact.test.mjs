@@ -34,7 +34,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 const input=JSON.parse(fs.readFileSync(process.env.FIXTURE_INPUT));
-const requests=[];const blobs=new Map();let finalTree=[];let head=input.approval.expectedDeploymentHead;let headReads=0;let tag=null;
+const requests=[];const blobs=new Map();let finalTree=[];let head=input.approval.expectedDeploymentHead;let headReads=0;let tag=null;let buildReads=0;
+if(input.scenario.startsWith('pages-build-')){
+ const schedule=globalThis.setTimeout;
+ globalThis.setTimeout=(callback,_delay,...args)=>schedule(callback,0,...args);
+}
 const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
 const answer=(value,status=200,headers={})=>new Response(status===204?null:JSON.stringify(value),{status,headers:{'content-type':'application/json',...headers}});
 process.on('exit',()=>fs.writeFileSync(process.env.FIXTURE_LOG,JSON.stringify(requests)));
@@ -102,7 +106,17 @@ globalThis.fetch=async function(url,options={}){
   if(input.scenario==='racing-release-tag')tag={ref:'refs/tags/v0.4.0',object:{type:'commit',sha:'8'.repeat(40)}};
   return answer({status:'queued'});
  }
- if(route==='/pages/builds/latest')return answer({status:'built',commit:head});
+ if(route==='/pages/builds/latest'||route==='/pages/builds'){
+  buildReads++;
+  const errored={url:'https://api.github.com/fixture/pages/builds/10',status:'errored',commit:head};
+  const built={url:'https://api.github.com/fixture/pages/builds/11',status:'built',commit:head};
+  const unrelated={url:'https://api.github.com/fixture/pages/builds/12',status:'built',commit:'9'.repeat(40)};
+  let builds=[built];
+  if(input.scenario==='pages-build-siblings')builds=buildReads===1?[errored,unrelated]:[errored,built];
+  if(input.scenario==='pages-build-errors-only')builds=[errored,unrelated];
+  if(input.scenario==='pages-build-unrelated')builds=[unrelated];
+  return answer(route==='/pages/builds/latest'?builds[0]:builds);
+ }
  if(method==='POST'&&route==='/git/refs'){
   assert.deepEqual(body,{ref:'refs/tags/v0.4.0',sha:input.approval.publicCandidateSha});
   if(tag)return answer({message:'Reference already exists'},422);
@@ -199,9 +213,11 @@ function fixture(scenario = 'accepted') {
         GITHUB_EVENT_NAME: dispatch ? 'workflow_dispatch' : 'push', GITHUB_EVENT_PATH: eventPath,
         GITHUB_RUN_ID: '900', GITHUB_RUN_ATTEMPT: '1', RUNNER_TEMP: directory, FIXTURE_INPUT: inputPath, FIXTURE_LOG: log, ...environment },
     });
-    const evidence = fs.readdirSync(directory).filter(name => name.startsWith('osd-promotion-'))
-      .flatMap(name => fs.readdirSync(path.join(directory, name)).filter(file => file.endsWith('.json')));
-    return { ...result, requests: JSON.parse(fs.readFileSync(log)), evidence };
+    const evidenceDirs = fs.readdirSync(directory).filter(name => name.startsWith('osd-promotion-'));
+    const evidence = evidenceDirs.flatMap(name => fs.readdirSync(path.join(directory, name)).filter(file => file.endsWith('.json')));
+    const buildEvidencePath = evidenceDirs.map(name => path.join(directory, name, 'pages-build-observations.json')).find(fs.existsSync);
+    const buildEvidence = buildEvidencePath ? JSON.parse(fs.readFileSync(buildEvidencePath)) : null;
+    return { ...result, requests: JSON.parse(fs.readFileSync(log)), evidence, buildEvidence };
   } };
 }
 
@@ -239,6 +255,42 @@ test('complete writer publishes exact inert bytes with an ordinary predecessor-b
     assert.ok(!result.requests.some(request => request.method !== 'GET' &&
       (request.route.startsWith('/git/refs/heads/release-control') || request.route.startsWith('/contents/') ||
        request.route.startsWith('/rulesets') || request.route.startsWith('/pulls'))));
+  } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+});
+
+test('same-commit Pages sibling can finish after the first build errors', () => {
+  const f = fixture('pages-build-siblings');
+  try {
+    const result = f.run('deploy');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.buildEvidence, {
+      deploymentCommitSha: sha('7'),
+      builds: [
+        { url: 'https://api.github.com/fixture/pages/builds/10', status: 'errored' },
+        { url: 'https://api.github.com/fixture/pages/builds/11', status: 'built' },
+      ],
+    });
+    assert.equal(result.requests.filter(request => request.method === 'POST' && request.route === '/pages/builds').length, 1);
+    assert.equal(result.requests.filter(request => request.route === '/git/refs/heads/gh-pages').length, 1);
+    assert.ok(result.requests.some(request => request.host === 'mark-e-deyoung.github.io'));
+    assert.ok(result.evidence.includes('published-release.json'));
+  } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+});
+
+for (const scenario of ['pages-build-errors-only', 'pages-build-unrelated']) test('bounded Pages verification refuses ' + scenario, () => {
+  const f = fixture(scenario);
+  try {
+    const result = f.run('deploy');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Pages deployment not observed within bounded wait/);
+    assert.equal(result.requests.filter(request => request.method === 'GET' && request.route === '/pages/builds').length, 30);
+    assert.equal(result.requests.filter(request => request.method === 'POST' && request.route === '/pages/builds').length, 1);
+    assert.ok(!result.requests.some(request => request.route === '/git/refs' || request.route === '/releases' ||
+      request.host === 'mark-e-deyoung.github.io'));
+    assert.deepEqual(result.buildEvidence, {
+      deploymentCommitSha: sha('7'),
+      builds: scenario === 'pages-build-errors-only' ? [{ url: 'https://api.github.com/fixture/pages/builds/10', status: 'errored' }] : [],
+    });
   } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
 });
 

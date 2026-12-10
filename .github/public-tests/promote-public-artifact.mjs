@@ -175,15 +175,27 @@ async function commitExactSite(siteRoot, qualified, inventory) {
 }
 
 async function observePages(deployment, inventory) {
-  await api('/pages/builds', { method: 'POST', body: {} });
-  let built = false;
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const state = await api('/pages/builds/latest');
-    if (state.commit === deployment.commitSha && state.status === 'built') { built = true; break; }
-    if (state.commit === deployment.commitSha && state.status === 'errored') fail('Pages build failed after publication');
-    await pause(10000);
+  const buildObservations = new Map();
+  try {
+    await api('/pages/builds', { method: 'POST', body: {} });
+    let built = false;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      // The update and explicit request can produce different builds for the same commit.
+      const states = await api('/pages/builds?per_page=20');
+      if (!Array.isArray(states) || states.length > 20) fail('invalid Pages build inventory');
+      const matching = states.filter(state => state?.commit === deployment.commitSha);
+      for (const { url, status } of matching) {
+        if (typeof url !== 'string' || typeof status !== 'string') fail('invalid Pages build observation');
+        buildObservations.set(JSON.stringify([url, status]), { url, status });
+      }
+      if (matching.some(state => state.status === 'built')) { built = true; break; }
+      await pause(10000);
+    }
+    if (!built) fail('Pages deployment not observed within bounded wait');
+  } finally {
+    save('pages-build-observations.json', { deploymentCommitSha: deployment.commitSha,
+      builds: [...buildObservations.values()] });
   }
-  if (!built) fail('Pages deployment not observed within bounded wait');
   const files = inventory.filter(item => item.path !== '.nojekyll').concat({ path: 'PUBLIC-DEPLOYMENT-RECEIPT.json',
     bytes: deployment.receiptBytes.length, sha256: digest(deployment.receiptBytes) });
   let observed = false;

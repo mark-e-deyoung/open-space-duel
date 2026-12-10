@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 export const repository = 'mark-e-deyoung/open-space-duel';
-export const approvedRequestSha256 = '4f4c73291a7a4ee1c0711c18678100e5527fbc62df181e8f5baf45aa9404de0a';
+export const approvedRequestSha256 = '2ba0628760b3aad8a2d6879c71e8f8ef0b8768c87dafe92b372f919baf6307ab';
 const fail = message => { throw new Error('exact source transport: ' + message); };
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const blobHash = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -138,8 +138,8 @@ async function main() {
   if (!['verify', 'publish'].includes(mode) || process.env.GITHUB_REPOSITORY !== repository ||
       process.env.GITHUB_EVENT_NAME !== 'pull_request' || process.env.GITHUB_ACTOR !== 'mark-e-deyoung' ||
       process.env.GITHUB_TRIGGERING_ACTOR !== 'mark-e-deyoung' ||
-      process.env.GITHUB_HEAD_REF !== 'release/v041-exact-candidate-control' || process.env.GITHUB_BASE_REF !== 'release-control' ||
-      process.env.TRANSPORT_PR_NUMBER !== '60' || !hex(process.env.TRANSPORT_CONTROL_SHA, 40) || !process.env.GITHUB_TOKEN ||
+      process.env.GITHUB_HEAD_REF !== 'ci/gameplay-release-gates-20261127' || process.env.GITHUB_BASE_REF !== 'release-control' ||
+      process.env.TRANSPORT_PR_NUMBER !== '36' || !hex(process.env.TRANSPORT_CONTROL_SHA, 40) || !process.env.GITHUB_TOKEN ||
       execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim() !== process.env.TRANSPORT_CONTROL_SHA) {
     fail('unexpected fixed public PR/control/actor context');
   }

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "candidateRef": "candidate/osd-0.4.0-hud-fix-20261209-r2",
-  "candidateCommitSha": "0d849e98944b3a2a8f77c09a4225d92ddbf42d68",
+  "candidateRef": "candidate/osd-0.4.1-6d83dbd37529",
+  "candidateCommitSha": "060c4af0ab07aac95db37b228d2cfbefc5fdb638",
   "browserIterations": 2,
-  "requestSequence": 18,
-  "purpose": "Qualify exact approved 0.4.0 HUD-corrected source and build artifact across browser, local two-player, mobile HUD geometry/hit-region, and real P2P gameplay gates; production promotion remains independently gated"
+  "requestSequence": 19,
+  "purpose": "Qualify the exact Open Space Duel v0.4.1 public build and browser artifact."
 }

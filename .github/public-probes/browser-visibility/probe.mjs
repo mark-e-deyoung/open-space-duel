@@ -25,7 +25,19 @@ const server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/ht
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const url='http://127.0.0.1:'+server.address().port+'/';
 let browser;
-const receipt={scope:'generic synthetic browser events only',cycles:[]};
+const receipt={scope:'generic synthetic browser events only',cycles:[],transitions:[]};
+// Poll from the driver, not a requestAnimationFrame in the hidden document.
+async function observeState(page,expected,label){
+  const started=Date.now();
+  let snapshot;
+  do{
+    snapshot=await page.evaluate(()=>window.observe());
+    if(snapshot.state===expected)break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }while(Date.now()-started<10000);
+  receipt.transitions.push({label,expected,observed:snapshot,elapsedMs:Date.now()-started});
+  assert.equal(snapshot.state,expected,label);
+}
 try{
   browser=await chromium.launch({headless:false});
   receipt.engine=browser.version();
@@ -34,17 +46,17 @@ try{
   const b=await context.newPage();await b.goto('about:blank');
   for(let i=0;i<3;i++){
     await a.bringToFront();
-    await a.waitForFunction(()=>document.visibilityState==='visible',null,{timeout:10000});
+    await observeState(a,'visible','foreground');
     await a.locator('#sample').click();await a.locator('#sample').click();await a.locator('#sample').click();
     const before=await a.evaluate(()=>window.observe());
     assert.equal(before.count,3);
     await b.bringToFront();
-    await a.waitForFunction(()=>document.visibilityState==='hidden',null,{timeout:10000});
+    await observeState(a,'hidden','background');
     const hidden=await a.evaluate(()=>window.observe());
     assert.equal(hidden.count,0);
     assert.ok(hidden.generation>before.generation);
     await a.bringToFront();
-    await a.waitForFunction(()=>document.visibilityState==='visible',null,{timeout:10000});
+    await observeState(a,'visible','foreground');
     const restored=await a.evaluate(()=>window.observe());
     assert.ok(restored.generation>hidden.generation);
     assert.equal(restored.count,0);
@@ -54,10 +66,10 @@ try{
     receipt.cycles.push({before,hidden,restored,after});
     // Reset the fixture via actual tab transition before the next cycle.
     await b.bringToFront();
-    await a.waitForFunction(()=>document.visibilityState==='hidden',null,{timeout:10000});
+    await observeState(a,'hidden','background');
   }
   await a.bringToFront();
-  await a.waitForFunction(()=>document.visibilityState==='visible',null,{timeout:10000});
+  await observeState(a,'visible','foreground');
   await a.screenshot({path:join(evidence,'foreground.png')});
   await context.close();
 }finally{

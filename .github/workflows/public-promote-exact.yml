@@ -75,10 +75,11 @@ jobs:
       vars.OSD_RELEASE_PROMOTION_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    environment: production-pages-publisher
     permissions:
-      contents: write
+      contents: read
       actions: read
-      pages: write
+      pages: read
     steps:
       - name: Checkout immutable protected control only
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -89,10 +90,33 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22'
+      - name: Mint scoped production publisher credential
+        id: publisher-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.OSD_PRODUCTION_PUBLISHER_CLIENT_ID }}
+          private-key: ${{ secrets.OSD_PRODUCTION_PUBLISHER_PRIVATE_KEY }}
+          owner: mark-e-deyoung
+          repositories: open-space-duel
+          permission-contents: write
+          permission-pages: write
+          skip-token-revoke: false
+      - name: Confirm production publisher installation and exact repository
+        env:
+          GH_TOKEN: ${{ steps.publisher-token.outputs.token }}
+          OBSERVED_INSTALLATION_ID: ${{ steps.publisher-token.outputs.installation-id }}
+          EXPECTED_INSTALLATION_ID: ${{ vars.OSD_PRODUCTION_PUBLISHER_INSTALLATION_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_INSTALLATION_ID" =~ ^[0-9]+$ ]]
+          [[ "$OBSERVED_INSTALLATION_ID" == "$EXPECTED_INSTALLATION_ID" ]]
+          test "$(gh api /installation/repositories --jq '[.total_count, .repositories[0].id, .repositories[0].full_name, .repositories[0].private] | @json')" = '[1,1220786040,"mark-e-deyoung/open-space-duel",false]'
       - name: Re-observe, publish exact bytes, and verify served release
         id: promotion
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OSD_PUBLISHER_TOKEN: ${{ steps.publisher-token.outputs.token }}
           APPROVAL_SHA256: ${{ github.event_name == 'workflow_dispatch' && inputs.approval_sha256 || '' }}
         run: node .github/public-tests/promote-public-artifact.mjs deploy
       - name: Preserve deployment and partial-failure evidence

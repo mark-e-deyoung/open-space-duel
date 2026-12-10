@@ -3,6 +3,6 @@
   "candidateRef": "candidate/osd-0.4.1-6d83dbd37529",
   "candidateCommitSha": "060c4af0ab07aac95db37b228d2cfbefc5fdb638",
   "browserIterations": 2,
-  "requestSequence": 19,
-  "purpose": "Qualify the exact Open Space Duel v0.4.1 public build and browser artifact."
+  "requestSequence": 20,
+  "purpose": "Repeat full qualification of the unchanged v0.4.1 candidate after a live friend-presence timeout."
 }

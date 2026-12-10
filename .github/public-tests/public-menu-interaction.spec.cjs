@@ -89,13 +89,12 @@ test('public compact landscape geometry does not obscure config behind title or 
   await expect(heading).toHaveAttribute('aria-selected', 'true');
   await expect(menu.getByRole('tabpanel', { name: 'PILOT 1', exact: true })).toBeVisible();
   await expect(slider).toBeVisible();
-  // The compact layout identifies the current section with its persistent
-  // selected tab. Validate that label below the title, then center the tuning
-  // control and verify that it clears the fixed launcher.
+  // The selected section and the tuning control must remain reachable by
+  // ordinary input in the compact viewport.
   const [titleBox, headingBox] = await Promise.all([
     title.boundingBox(), heading.boundingBox()
   ]);
-  await slider.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  await slider.scrollIntoViewIfNeeded();
   await expect(slider).toBeInViewport();
   const [sliderBox, launchBox] = await Promise.all([
     slider.boundingBox(), launch.boundingBox()
@@ -114,6 +113,13 @@ test('public compact landscape geometry does not obscure config behind title or 
   // Both are intentionally soft: preserve the independent first failures.
   expect.soft(headingBox.y, 'Pilot section label must be below game title').toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   expect.soft(sliderBox.y + sliderBox.height, 'Tuning control must remain above bottom launcher').toBeLessThanOrEqual(launchBox.y);
+  await expect(heading).toHaveAttribute('aria-selected', 'true');
+  await slider.click({ trial: true });
+  const currentValue = Number(await slider.inputValue());
+  const direction = currentValue === Number(await slider.getAttribute('max')) ? -1 : 1;
+  await slider.press(direction === 1 ? 'ArrowRight' : 'ArrowLeft');
+  await expect(slider).toHaveValue(String(currentValue + direction));
+  await expect(heading).toHaveAttribute('aria-selected', 'true');
 });
 
 

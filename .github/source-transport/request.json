@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "publicRepository": "mark-e-deyoung/open-space-duel",
-  "candidateRef": "candidate/osd-0.4.0-guest-slot-20261128",
-  "publicTreeSha1": "225deb8c89673b32d507eebcefb79baa60ad9f6b",
-  "publicManifestSha256": "569f964764b1e88dae726e786de34a257f807fbe7444bb05927e40f15e649071",
-  "publicStageSha256": "075fc66992632bc01c6a85b755fe2a954ed7fde225c55692aaa1e0d7ad945e96",
-  "projectionPolicySha256": "0566c9a93219374564215cb0c733c60e1c5dc204856d89e635d5ffd2dca73d29",
+  "candidateRef": "candidate/osd-0.4.1-6d83dbd37529",
+  "publicTreeSha1": "54eeef3e577f2e9edac67da5cef277a080335a0b",
+  "publicManifestSha256": "6d83dbd375296c324171f866e0dfe44280cb25888f2ab6dd014b94f1c78e46f4",
+  "publicStageSha256": "637d93351d7912ca03725f571013ae40d338b27fb62a435c51b6ddd10138adee",
+  "projectionPolicySha256": "73cd9e7412bde5a3e6cd6e17a5651a694623d710847f5903af2bc4fd8e0d159c",
   "promotionPolicySha256": "74e2a70dbd76167478f1f51b91cb68c66cf453ff00a3b35d9f26c11235859744",
   "qualificationClass": "private-required"
 }

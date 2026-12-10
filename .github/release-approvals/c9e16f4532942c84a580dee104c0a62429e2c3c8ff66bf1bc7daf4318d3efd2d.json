@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "decision": "approved",
+  "operation": "release",
+  "publicRepository": "mark-e-deyoung/open-space-duel",
+  "qualificationClass": "private-required",
+  "publicCandidateSha": "060c4af0ab07aac95db37b228d2cfbefc5fdb638",
+  "publicManifestSha256": "6d83dbd375296c324171f866e0dfe44280cb25888f2ab6dd014b94f1c78e46f4",
+  "projectionPolicySha256": "73cd9e7412bde5a3e6cd6e17a5651a694623d710847f5903af2bc4fd8e0d159c",
+  "promotionPolicySha256": "74e2a70dbd76167478f1f51b91cb68c66cf453ff00a3b35d9f26c11235859744",
+  "bundleSha256": "ce5d6b0aad377abfcfc4adc7d7bef35dbc69ecc8df76d7c0fc0d23e3af32eae4",
+  "publicWorkflowSha": "a582c50a3066c380d510f0f60c8c8b51b268faf1",
+  "workflowRunId": 48673204138,
+  "workflowRunAttempt": 1,
+  "artifactId": 16467408031,
+  "artifactArchiveSha256": "233e6c6b6b82ca3bde0272c33926968351158289d5ceab9f251583178ba6b3bc",
+  "buildReceiptSha256": "96a0e14fbe451d55566795f78f95c0cfda20e5c10a3a458462ea841b652bec0b",
+  "expectedDeploymentHead": "a2a5f468b2b8cfd2a2455b9fd8aee5bc059944a7",
+  "gates": {
+    "rights": "cleared",
+    "sourceBoundary": "approved",
+    "privateQualification": "passed"
+  },
+  "knownGood": null
+}

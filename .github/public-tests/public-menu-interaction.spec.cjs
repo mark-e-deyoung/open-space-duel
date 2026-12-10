@@ -172,3 +172,27 @@ test('public keyboard-only route reaches and activates Survival', async ({ page 
   await expect(menu).toBeHidden();
   await page.screenshot({ path: testInfo.outputPath('keyboard-only-survival.png') });
 });
+
+
+// V1 public browser contract: an unsuccessful update navigation must not
+// block access to the menu. The response is synthetic; no production writes.
+test('stale executable after an explicit update remains playable', async ({ page }, testInfo) => {
+  const target = '999.0.0';
+  await page.route(/\/version\.json(?:\?|$)/, route => route.fulfill({
+    json: { version: target },
+  }));
+  const metadata = page.waitForResponse(response => /\/version\.json(?:\?|$)/.test(response.url()));
+  await page.goto('?update=' + target + '&_osd_reload=synthetic', { waitUntil: 'domcontentloaded' });
+  await metadata;
+  // Give the response body and UI update microtasks time to settle.
+  const tutorial = page.getByRole('button', { name: /got it/i });
+  const blocked = page.getByTestId('update-dialog');
+  await expect(tutorial.or(blocked)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('stale-update-first-observation.png') });
+  await expect(blocked, 'A stale executable must not force another update').toBeHidden();
+  await tutorial.click();
+  const survival = page.getByTestId('main-menu').getByRole('button', { name: 'SURVIVAL', exact: true });
+  await expect(survival).toBeVisible();
+  await survival.click();
+  await expect(page.getByTestId('main-menu')).toBeHidden();
+});

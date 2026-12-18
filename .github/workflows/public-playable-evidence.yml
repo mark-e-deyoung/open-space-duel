@@ -1,5 +1,6 @@
 name: Public playable candidate and visual evidence
 on:
+  workflow_dispatch:
   pull_request:
     branches: [release-control]
     paths: ['.github/workflows/public-playable-evidence.yml']

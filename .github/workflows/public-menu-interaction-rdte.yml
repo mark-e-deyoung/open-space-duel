@@ -1,6 +1,7 @@
 name: Public OSD menu interaction RDTE
 
 on:
+  workflow_dispatch:
   push:
     branches: [rdte/osd-public-menu-interaction-20261028]
     paths:

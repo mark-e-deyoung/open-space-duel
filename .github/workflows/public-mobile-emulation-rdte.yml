@@ -1,5 +1,6 @@
 name: OSD public mobile-device emulation
 on:
+  workflow_dispatch:
   push:
     branches:
       - rdte/osd-public-mobile-emulation-20261028

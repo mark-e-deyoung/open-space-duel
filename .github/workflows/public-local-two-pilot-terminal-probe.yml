@@ -1,0 +1,185 @@
+name: Public local two-pilot terminal result diagnostic
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-local-two-pilot-terminal-probe.yml']
+permissions:
+  contents: read
+jobs:
+  terminal:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 516aba88f734941d832bfe4b527addfed66882a3
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium
+      - name: Actual loopback-only local duel terminal result
+        working-directory: product
+        run: |
+          set -euo pipefail
+          cp ../harness/.github/public-tests/gameplay-focus.cjs ./probe-gameplay-focus.cjs
+          npx --no-install vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/local-preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          for i in {1..30}; do curl --silent --fail http://127.0.0.1:4173/open-space-duel/version.json >/tmp/probe-version.json && break; sleep 1; done
+          node -e "if(require('/tmp/probe-version.json').version !== '0.4.1') process.exit(1)"
+          timeout 260s node <<'JS'
+          const { chromium, expect } = require('@playwright/test');
+          const { focusGameplay } = require('./probe-gameplay-focus.cjs');
+          const assert = require('node:assert/strict');
+          const origin='http://127.0.0.1:4173',base=origin+'/open-space-duel/';
+          const r={scope:'exact published v0.4.1 local two-pilot arcade duel, actual keyboard, one-win duel preset',stages:[],lifeProgress:[],aimBursts:0,thrustBursts:0,renderedShipSamples:0,blockedWrites:0,blockedHttp:0,blockedWs:0,pageErrors:0};
+          let browser,current='setup';
+          const stage=s=>{current=s;r.stages.push(s);console.log('STAGE',s);};
+          (async()=>{
+            try{
+              stage('launch Chromium loopback preview');
+              browser=await chromium.launch({timeout:20000});r.chromium=browser.version();
+              const c=await browser.newContext({viewport:{width:1120,height:780},serviceWorkers:'block'});
+              await c.route('**/*',async route=>{
+                const q=route.request();
+                if(!['GET','HEAD'].includes(q.method())){r.blockedWrites++;return route.abort();}
+                if(new URL(q.url()).origin!==origin){r.blockedHttp++;return route.abort();}
+                return route.continue();
+              });
+              await c.routeWebSocket('**/*',ws=>{r.blockedWs++;ws.close();});
+              await c.addInitScript(()=>{
+                localStorage.setItem('osd_tutorial_dismissed','true');
+                localStorage.setItem('osd_sound_enabled','false');
+                const Native=window.RTCPeerConnection;
+                window.RTCPeerConnection=class extends Native{
+                  constructor(config){super({...config,iceServers:[]});}
+                  setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+                };
+                // Read-only observation of the native standard ship hull strokes; native draw calls forwarded.
+                const proto=CanvasRenderingContext2D.prototype,translate=proto.translate,rotate=proto.rotate,begin=proto.beginPath,move=proto.moveTo,line=proto.lineTo,stroke=proto.stroke,setTransform=proto.setTransform;
+                const meta=new WeakMap(),path=new WeakMap();
+                window.__renderedShips={};
+                const isGame=ctx=>ctx.canvas.id==='game-canvas';
+                proto.setTransform=function(){const out=setTransform.apply(this,arguments);if(isGame(this))window.__renderedShips={};return out;};
+                proto.translate=function(x,y){const out=translate.apply(this,arguments);if(isGame(this))meta.set(this,{x,y,heading:null});return out;};
+                proto.rotate=function(angle){const out=rotate.apply(this,arguments);const m=meta.get(this);if(m&&m.heading===null)m.heading=angle;return out;};
+                proto.beginPath=function(){const out=begin.apply(this,arguments);if(isGame(this))path.set(this,[]);return out;};
+                proto.moveTo=function(x,y){const out=move.apply(this,arguments);if(path.has(this))path.get(this).push([x,y]);return out;};
+                proto.lineTo=function(x,y){const out=line.apply(this,arguments);if(path.has(this))path.get(this).push([x,y]);return out;};
+                proto.stroke=function(){const out=stroke.apply(this,arguments);const m=meta.get(this),q=path.get(this);if(m&&Number.isFinite(m.heading)&&q&&JSON.stringify(q)==='[[10,0],[-10,8],[-5,0],[-10,-8]]'){const tag=this.strokeStyle==='#00ffcc'?'p1':this.strokeStyle==='#ff00ff'?'p2':null;if(tag)window.__renderedShips[tag]={...m};}return out;};
+              });
+              const p=await c.newPage();p.setDefaultTimeout(15000);p.on('pageerror',()=>r.pageErrors++);
+              const menu=p.getByTestId('main-menu'),hud=p.getByTestId('hud');
+              const p1=p.getByTestId('p1-stats'),p2=p.getByTestId('p2-stats');
+              const lives=async loc=>{const t=await loc.locator('div').nth(2).textContent();return (t.match(/❤/g)||[]).length;};
+              stage('select actual one-win arcade duel preset');
+              await p.goto(base,{waitUntil:'domcontentloaded'});await expect(menu).toBeVisible();
+              await p.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+              await p.getByTestId('preset-select').selectOption('duel');
+              await p.getByTestId('flight-model-select').selectOption('arcade');
+              await p.getByTestId('series-select').selectOption('1');
+              await expect(p.getByTestId('preset-select')).toHaveValue('duel');
+              await expect(p.getByTestId('density-slider')).toHaveValue('0');
+              await expect(p.getByTestId('check-boosters')).not.toBeChecked();
+              await expect(p.getByTestId('check-hazards')).not.toBeChecked();
+              await p.getByRole('tab',{name:'PILOT 1',exact:true}).click();
+              await p.getByTestId('ship-card-standard').click();
+              await expect(p.getByTestId('stat-focus-slider')).toHaveValue('0');
+              await p.getByRole('tab',{name:'PILOT 2',exact:true}).click();
+              await p.getByTestId('p2-ship-card-standard').click();
+              await expect(p.getByTestId('p2-stat-focus-slider')).toHaveValue('0');
+              stage('start local two-pilot duel through real UI');
+              await p.getByTestId('start-local-multi-btn').click();
+              await expect(menu).toBeHidden();await expect(hud).toBeVisible();
+              await expect(p1).toHaveCount(1);await expect(p2).toHaveCount(1);
+              await expect.poll(()=>lives(p1)).toBe(3);await expect.poll(()=>lives(p2)).toBe(3);
+              r.lifeProgress.push([3,3]);
+              const p1Name=await p1.locator('div').nth(0).textContent();
+              const p2Name=await p2.locator('div').nth(0).textContent();
+              await focusGameplay(p);
+              stage('P2 physical steering control');
+              await p.keyboard.down('ArrowRight');
+              try{await expect(p.getByTestId('p2-propulsion-state')).toContainText('TURN RIGHT');}finally{await p.keyboard.up('ArrowRight');}
+              stage('observe actual rendered standard hulls for both pilots');
+              const ships=()=>p.evaluate(()=>window.__renderedShips);
+              await expect.poll(async()=>{const s=await ships();return !!s.p1&&!!s.p2;}).toBe(true);
+              const shortest=(d,period)=>d>period/2?d-period:d< -period/2?d+period:d;
+              const vector=s=>{const x=shortest(s.p2.x-s.p1.x,1200),y=shortest(s.p2.y-s.p1.y,900);return {distance:Math.hypot(x,y),bearing:Math.atan2(y,x)};};
+              const error=s=>Math.atan2(Math.sin(vector(s).bearing-s.p1.heading),Math.cos(vector(s).bearing-s.p1.heading));
+              const captureLives=async()=>{
+                const pair=[await lives(p1),await lives(p2)],last=r.lifeProgress[r.lifeProgress.length-1];
+                if(pair[0]!==last[0]||pair[1]!==last[1]){r.lifeProgress.push(pair);console.log('LIVES',pair.join(','));}
+                return pair;
+              };
+              const pulse=async(key,ms)=>{await p.keyboard.down(key);try{await p.waitForTimeout(ms);}finally{await p.keyboard.up(key);}};
+              const overlay=p.getByTestId('game-over-overlay');
+              stage('adaptive real keyboard aim and fire across observed actual world');
+              const deadline=Date.now()+120000;
+              while(Date.now()<deadline){
+                const pair=await captureLives();
+                if(pair.includes(0)||await overlay.isVisible())break;
+                let sample=await ships();
+                if(!sample.p1||!sample.p2){await p.waitForTimeout(100);continue;}
+                r.renderedShipSamples++;
+                for(let i=0;i<18;i++){
+                  sample=await ships();if(!sample.p1||!sample.p2)break;
+                  const delta=error(sample);
+                  if(Math.abs(delta)<0.055)break;
+                  const ms=Math.max(12,Math.min(220,Math.abs(delta)/(Math.PI*1.5)*1000-18));
+                  await pulse(delta<0?'a':'d',ms);await p.waitForTimeout(25);
+                }
+                sample=await ships();if(!sample.p1||!sample.p2){await p.waitForTimeout(50);continue;}
+                const target=vector(sample),delta=error(sample);
+                if(Math.abs(delta)>0.08){await p.waitForTimeout(100);continue;}
+                if(target.distance>530){
+                  r.thrustBursts++;await pulse('w',250);
+                }else{
+                  r.aimBursts++;await pulse('f',900);
+                }
+                await p.waitForTimeout(60);
+              }
+              stage('require true terminal result and final lives');
+              const finalLives=await captureLives();
+              assert(finalLives.includes(0));
+              await expect(overlay).toBeVisible({timeout:15000});
+              r.finalLives=await captureLives();
+              assert(r.finalLives.includes(0));
+              const expectedTitle=r.finalLives[0]>0||r.finalLives[1]>0?'SERIES COMPLETE':'MISSION OVER';
+              await expect(p.getByTestId('game-over-title')).toHaveText(expectedTitle);
+              const expectedWinner=r.finalLives[0]>0?p1Name:r.finalLives[1]>0?p2Name:null;
+              await expect(p.getByTestId('game-over-winner')).toHaveText(expectedWinner?expectedWinner+' WINS':'');
+              const rows=p.getByTestId('final-scores').locator('p');
+              await expect(rows).toHaveCount(2);
+              await expect(rows.nth(0).locator('span').nth(0)).toHaveText(p1Name);
+              await expect(rows.nth(1).locator('span').nth(0)).toHaveText(p2Name);
+              const parseScore=s=>Number(s.replace(/[^0-9-]/g,''));
+              const finalScores=[];
+              for(let i=0;i<2;i++){
+                const display=await rows.nth(i).locator('span').nth(1).textContent();
+                assert(/^\d+$/.test(display));
+                const n=parseScore(display),hudScore=parseScore(await [p1,p2][i].locator('div').nth(1).textContent());
+                assert(Number.isSafeInteger(n)&&n>=0);assert.equal(n,hudScore);finalScores.push(n);
+              }
+              r.finalScores=finalScores;r.outcome=expectedWinner===p1Name?'P1 WINS':expectedWinner===p2Name?'P2 WINS':'DRAW';r.terminalTitle=expectedTitle;
+              stage('actual return to base');
+              await expect(p.getByTestId('restart-btn')).toHaveText('RETURN TO BASE');
+              await p.getByTestId('restart-btn').click();
+              await expect(menu).toBeVisible();await expect(hud).toBeHidden();await expect(p.getByTestId('game-over-overlay')).toBeHidden();
+              assert.equal(r.pageErrors,0);r.result='PASS';
+            }catch(e){r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
+            finally{console.log('LOCAL_TERMINAL_RECEIPT '+JSON.stringify(r));if(browser)await browser.close();}
+          })();
+          JS

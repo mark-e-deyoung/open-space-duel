@@ -1,0 +1,300 @@
+name: Public local-relay friend duel probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-friend-native-duel-probe.yml']
+permissions:
+  contents: read
+jobs:
+  terminal:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 516aba88f734941d832bfe4b527addfed66882a3
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Actual friend invitation and terminal lifecycle
+        working-directory: product
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d /tmp/lobby-probe.XXXXXX)"
+          name="friend-native-relay"
+          vol="friend-native-relay-data"
+          image="scsibug/nostr-rs-relay@sha256:03f54bfbffff80a50db62c9287913bd25a2dec08033b56d2122bc2550363d5c5"
+          cleanup() {
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+            if [ -n "${preview:-}" ]; then kill "$preview" 2>/dev/null || true; fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          test "$(git rev-parse HEAD)" = "060c4af0ab07aac95db37b228d2cfbefc5fdb638"
+          echo "LOBBY_STAGE exact source hashes verified"
+          docker pull "$image"
+          docker volume create "$vol" >/dev/null
+          cat >"$work/config.toml" <<'TOML'
+          [info]
+          name = "Disposable discovery fixture"
+          relay_url = "ws://127.0.0.1:18080/"
+          [network]
+          address = "0.0.0.0"
+          port = 8080
+          TOML
+          docker run -d --name "$name" --publish 127.0.0.1:18080:8080 \
+            --mount "type=bind,source=$work/config.toml,target=/usr/src/app/config.toml,readonly" \
+            --mount "type=volume,source=$vol,target=/usr/src/app/db" "$image" >/dev/null
+          test "$(docker port "$name" 8080/tcp)" = "127.0.0.1:18080"
+          ready=no
+          for i in $(seq 1 30); do
+            if curl --noproxy '*' -fsS --max-time 1 -H 'Accept: application/nostr+json' http://127.0.0.1:18080/ >/dev/null; then ready=yes; break; fi
+            sleep 1
+          done
+          test "$ready" = yes
+          echo "LOBBY_STAGE pinned relay loopback ready"
+          git diff --exit-code
+          git hash-object src/main.ts src/network/friends.ts src/game/net/trystero.ts src/game/net/lobby.ts vite.config.mts
+          node -e "const l=require('./package-lock.json'); for(const n of ['trystero','@trystero-p2p/nostr','@trystero-p2p/core']) if(l.packages['node_modules/'+n].version!=='0.23.1') process.exit(1)"
+          cat > probe-nostr.ts <<'TS'
+          import { joinRoom as original } from '@trystero-p2p/nostr';
+          export * from '@trystero-p2p/nostr';
+          export const joinRoom = (config: any, room: string) => original({...config, relayUrls:['ws://127.0.0.1:18080/'],turnConfig:[]}, room);
+          TS
+          cat > probe-vite.config.mts <<'TS'
+          import original from './vite.config.mts';
+          import {fileURLToPath} from 'node:url';
+          export default {...original, resolve:{...original.resolve,alias:[{find:/^trystero\/nostr$/,replacement:fileURLToPath(new URL('./probe-nostr.ts',import.meta.url))}]}};
+          TS
+          ./node_modules/.bin/vite build --config probe-vite.config.mts
+          node -e "const f=require('fs');const p='dist/index.html';let t=f.readFileSync(p,'utf8');if(!t.includes(\"connect-src 'self' wss: https:\"))throw Error('CSP fixture source');f.writeFileSync(p,t.replace(\"connect-src 'self' wss: https:\",\"connect-src 'self' ws://127.0.0.1:18080/\"));"
+          git diff --exit-code
+          cp ../harness/.github/public-tests/gameplay-focus.cjs ./probe-gameplay-focus.cjs
+          npx --no-install vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/friend-preview.log 2>&1 &
+          preview=$!
+          for i in {1..30}; do curl --silent --fail http://127.0.0.1:4173/open-space-duel/version.json >/tmp/probe-version.json && break; sleep 1; done
+          node -e "if(require('/tmp/probe-version.json').version !== '0.4.1') process.exit(1)"
+          timeout 400s node <<'JS'
+          const { chromium, firefox, expect } = require('@playwright/test');
+          const { focusGameplay } = require('./probe-gameplay-focus.cjs');
+          const assert = require('node:assert/strict');
+          const origin='http://127.0.0.1:4173', base=origin+'/open-space-duel/';
+          const browsers=[], contexts=[], pages=[];
+          const r={assertions:{},peerCounts:{},scope:'v0.4.1 source with isolated transport configuration, native Chromium/Firefox friend challenge and real duel terminal',allowedWs:0, stages:[],lifeProgress:[],aimBursts:0,thrustBursts:0,renderedShipSamples:0, blockedWrites:0, blockedHttp:0, blockedWs:0, pageErrors:0};
+          let current='setup';
+          const stage=s=>{current=s;r.stages.push(s);console.log('STAGE',s);};
+          async function context(engine) {
+            const browser=await engine.launch({timeout:20000}); browsers.push(browser);
+            const c=await browser.newContext({viewport:{width:1120,height:780},serviceWorkers:'block'}); contexts.push(c);
+            await c.route('**/*',async route=>{
+              const request=route.request();
+              if(!['GET','HEAD'].includes(request.method())){r.blockedWrites++;return route.abort();}
+              if(new URL(request.url()).origin!==origin){r.blockedHttp++;return route.abort();}
+              return route.continue();
+            });
+            await c.routeWebSocket('**/*',ws=>{if(ws.url()==='ws://127.0.0.1:18080/'){r.allowedWs++;ws.connectToServer();}else{r.blockedWs++;ws.close();}});
+            await c.addInitScript(()=>{
+              localStorage.setItem('osd_tutorial_dismissed','true');
+              localStorage.setItem('osd_sound_enabled','false');
+              const Native=window.RTCPeerConnection;
+              window.__localProbePc=[];
+              window.__localProbeGame=new Set();
+              // Real browser RTC, narrowed to host candidates for this isolated fixture.
+              window.RTCPeerConnection=class extends Native{
+                constructor(config){super({...config,iceServers:[]});window.__localProbePc.push(this);this.addEventListener('datachannel',e=>{if(e.channel.label==='game')window.__localProbeGame.add(this);});}
+                createDataChannel(label,options){const dc=super.createDataChannel(label,options);if(label==='game')window.__localProbeGame.add(this);return dc;}
+                setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+              };
+                // Read-only observation of the native standard ship hull strokes; native draw calls forwarded.
+                const proto=CanvasRenderingContext2D.prototype,translate=proto.translate,rotate=proto.rotate,begin=proto.beginPath,move=proto.moveTo,line=proto.lineTo,stroke=proto.stroke,setTransform=proto.setTransform;
+                const meta=new WeakMap(),path=new WeakMap();
+                window.__renderedShips={};
+                const isGame=ctx=>ctx.canvas.id==='game-canvas';
+                proto.setTransform=function(){const out=setTransform.apply(this,arguments);if(isGame(this))window.__renderedShips={};return out;};
+                proto.translate=function(x,y){const out=translate.apply(this,arguments);if(isGame(this))meta.set(this,{x,y,heading:null});return out;};
+                proto.rotate=function(angle){const out=rotate.apply(this,arguments);const m=meta.get(this);if(m&&m.heading===null)m.heading=angle;return out;};
+                proto.beginPath=function(){const out=begin.apply(this,arguments);if(isGame(this))path.set(this,[]);return out;};
+                proto.moveTo=function(x,y){const out=move.apply(this,arguments);if(path.has(this))path.get(this).push([x,y]);return out;};
+                proto.lineTo=function(x,y){const out=line.apply(this,arguments);if(path.has(this))path.get(this).push([x,y]);return out;};
+                proto.stroke=function(){const out=stroke.apply(this,arguments);const m=meta.get(this),q=path.get(this);if(m&&Number.isFinite(m.heading)&&q&&JSON.stringify(q)==='[[10,0],[-10,8],[-5,0],[-10,-8]]'){const tag=this.strokeStyle==='#00ffcc'?'p1':this.strokeStyle==='#ff00ff'?'p2':null;if(tag)window.__renderedShips[tag]={...m};}return out;};
+            });
+            return openPage(c);
+          }
+          async function openPage(c){
+            const p=await c.newPage();pages.push(p);p.setDefaultTimeout(15000);p.setDefaultNavigationTimeout(20000);
+            p.on('pageerror',()=>r.pageErrors++); p.on('dialog',d=>d.type()==='prompt'?d.accept('Fixture Wingman'):d.dismiss());
+            return p;
+          }
+          async function connected(p){return p.evaluate(()=>[...window.__localProbeGame].filter(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0).length===1);}
+          async function peerCounts(p){return p.evaluate(()=>{const all=window.__localProbePc,game=[...window.__localProbeGame],background=all.filter(pc=>!window.__localProbeGame.has(pc));const count=pcs=>({total:pcs.length,states:pcs.reduce((out,pc)=>{out[pc.connectionState]=(out[pc.connectionState]||0)+1;return out;},{})});return {all:count(all),game:count(game),background:count(background),allClosed:all.every(pc=>pc.connectionState==='closed')};});}
+          async function diagnostic(label,fn){stage(label);try{await fn();r.assertions[label]='PASS';}catch(e){r.assertions[label]='FAIL:'+(e.name||'Error');}console.log('ASSERTION',label,r.assertions[label]);if(r.assertions[label]!=='PASS')throw Error('assertion failed');}
+          async function terminal(host,guest,n){
+            const hud=host.getByTestId('hud');
+            const p1=host.getByTestId('p1-stats'),p2=host.getByTestId('p2-stats');
+            const lives=async loc=>{const t=await loc.locator('div').nth(2).textContent();return (t.match(/❤/g)||[]).length;};
+            const name=async loc=>loc.locator('div').nth(0).textContent();
+            const p1Name=await name(p1),p2Name=await name(p2);
+            assert(p1Name&&p2Name&&p1Name!==p2Name,'local pilot names distinct');
+            await expect(guest.getByTestId('p1-stats').locator('div').nth(0)).toHaveText(p2Name);
+            await expect(guest.getByTestId('p2-stats').locator('div').nth(0)).toHaveText(p1Name);
+            assert.deepEqual([await lives(p1),await lives(p2)],[3,3]);
+            r.lifeProgress.push([3,3]);
+            await focusGameplay(host);
+            stage('observe actual rendered standard hulls on host');
+            const ships=()=>host.evaluate(()=>window.__renderedShips);
+            await expect.poll(async()=>{const s=await ships();return !!s.p1&&!!s.p2;}).toBe(true);
+            const shortest=(d,period)=>d>period/2?d-period:d< -period/2?d+period:d;
+            const vector=s=>{const x=shortest(s.p2.x-s.p1.x,1200),y=shortest(s.p2.y-s.p1.y,900);return {distance:Math.hypot(x,y),bearing:Math.atan2(y,x)};};
+            const error=s=>Math.atan2(Math.sin(vector(s).bearing-s.p1.heading),Math.cos(vector(s).bearing-s.p1.heading));
+            const captureLives=async()=>{
+              const pair=[await lives(p1),await lives(p2)],last=r.lifeProgress[r.lifeProgress.length-1];
+              if(pair[0]!==last[0]||pair[1]!==last[1]){r.lifeProgress.push(pair);console.log('LIVES',pair.join(','));}
+              return pair;
+            };
+            const pulse=async(key,ms)=>{await host.keyboard.down(key);try{await host.waitForTimeout(ms);}finally{await host.keyboard.up(key);}};
+            const overlay=host.getByTestId('game-over-overlay');
+            stage('adaptive real keyboard aim and fire across observed actual world');
+            const deadline=Date.now()+120000;
+            while(Date.now()<deadline){
+              const pair=await captureLives();
+              if(pair.includes(0)||await overlay.isVisible())break;
+              let sample=await ships();
+              if(!sample.p1||!sample.p2){await host.waitForTimeout(100);continue;}
+              r.renderedShipSamples++;
+              for(let i=0;i<18;i++){
+                sample=await ships();if(!sample.p1||!sample.p2)break;
+                const delta=error(sample);
+                if(Math.abs(delta)<0.055)break;
+                const ms=Math.max(12,Math.min(220,Math.abs(delta)/(Math.PI*1.5)*1000-18));
+                await pulse(delta<0?'a':'d',ms);await host.waitForTimeout(25);
+              }
+              sample=await ships();if(!sample.p1||!sample.p2){await host.waitForTimeout(50);continue;}
+              const target=vector(sample),delta=error(sample);
+              if(Math.abs(delta)>0.08){await host.waitForTimeout(100);continue;}
+              if(target.distance>530){
+                r.thrustBursts++;await pulse('w',250);
+              }else{
+                r.aimBursts++;await pulse('j',900);
+              }
+              await host.waitForTimeout(60);
+            }
+            stage('require true host terminal result and final lives');
+            const finalLives=await captureLives();
+            assert(finalLives.includes(0));
+            await expect(overlay).toBeVisible({timeout:15000});
+            r.finalLives=await captureLives();
+            assert(r.finalLives.includes(0));
+            const title=r.finalLives[0]>0||r.finalLives[1]>0?'SERIES COMPLETE':'MISSION OVER';
+            const winner=r.finalLives[0]>0?p1Name:r.finalLives[1]>0?p2Name:null;
+            const expectedWinner=winner?winner+' WINS':'';
+            const parseScore=s=>Number(s.replace(/[^0-9-]/g,''));
+            async function readResult(p){
+              await expect(p.getByTestId('game-over-overlay')).toBeVisible({timeout:15000});
+              await expect(p.getByTestId('game-over-title')).toHaveText(title);
+              await expect(p.getByTestId('game-over-winner')).toHaveText(expectedWinner);
+              const rows=p.getByTestId('final-scores').locator('p');
+              await expect(rows).toHaveCount(2);
+              const scores=new Map();
+              for(let i=0;i<2;i++){
+                const n=await rows.nth(i).locator('span').nth(0).textContent();
+                const display=await rows.nth(i).locator('span').nth(1).textContent();
+                assert([p1Name,p2Name].includes(n)&&!scores.has(n)&&/^\d+$/.test(display));
+                const score=parseScore(display);assert(Number.isSafeInteger(score)&&score>=0);scores.set(n,score);
+              }
+              const stats=[p.getByTestId('p1-stats'),p.getByTestId('p2-stats')];
+              const liveByName=new Map();
+              for(const loc of stats){
+                const n=await name(loc),hudScore=parseScore(await loc.locator('div').nth(1).textContent());
+                assert(scores.has(n));assert.equal(scores.get(n),hudScore);liveByName.set(n,await lives(loc));
+              }
+              assert.deepEqual([liveByName.get(p1Name),liveByName.get(p2Name)],r.finalLives);
+              return [scores.get(p1Name),scores.get(p2Name)];
+            }
+            await diagnostic('host game-over and HUD agree',async()=>{r.hostScores=await readResult(host);});
+            r.outcome=winner===p1Name?'HOST WINS':winner===p2Name?'GUEST WINS':'DRAW';r.terminalTitle=title;
+            await diagnostic('guest terminal outcome and scores agree',async()=>{r.guestScores=await readResult(guest);assert.deepEqual(r.guestScores,r.hostScores);});
+            stage('concurrent actual return to menu');
+            await Promise.all([host,guest].map(p=>expect(p.getByTestId('restart-btn')).toHaveText('RETURN TO BASE')));
+            await Promise.all([host,guest].map(p=>p.getByTestId('restart-btn').click()));
+            for(const [role,p] of [['host',host],['guest',guest]]){
+              await diagnostic(role+' logical return to base',async()=>{
+                await expect(p.getByTestId('main-menu')).toBeVisible();
+                await expect(p.getByTestId('hud')).toBeHidden();
+                await expect(p.getByTestId('game-over-overlay')).toBeHidden();
+                // A shared Trystero transport can outlive a logical room; no indiscriminate physical-close oracle.
+              });
+            }
+            r.peerCounts.afterReturn={host:await peerCounts(host),guest:await peerCounts(guest)};
+          }
+          (async()=>{
+            try{
+              stage('launch independent Chromium host and Firefox guest');
+              const host=await context(chromium),guest=await context(firefox);
+              r.chromium=browsers[0].version();r.firefox=browsers[1].version();
+              await Promise.all([host,guest].map(p=>p.goto(base,{waitUntil:'domcontentloaded'})));
+              for(const p of [host,guest]){
+                await expect(p.getByTestId('main-menu')).toBeVisible();
+                await p.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+                await p.getByTestId('preset-select').selectOption('duel');
+                await p.getByTestId('flight-model-select').selectOption('arcade');
+                await p.getByTestId('series-select').selectOption('1');
+                await p.getByRole('tab',{name:'PILOT 1',exact:true}).click();
+                await p.getByTestId('ship-card-standard').click();
+                await p.getByRole('tab',{name:'ONLINE',exact:true}).click();
+              }
+              stage('read distinct actual pilot IDs from UI');
+              const ids=await Promise.all([host,guest].map(p=>p.locator('#friend-code-value').textContent()));
+              assert(ids[0]&&ids[1]&&ids[0]!==ids[1]);
+              await diagnostic('reciprocal friend add by actual UI',async()=>{
+                for(const [p,id] of [[host,ids[1]],[guest,ids[0]]]){
+                  await p.getByRole('textbox',{name:'Friend pilot ID'}).fill(id);
+                  await p.getByTestId('add-friend-btn').click();
+                  await expect(p.getByTestId('friend-card')).toHaveCount(1);
+                  await expect(p.getByTestId('friend-card')).toHaveAttribute('data-player-id',id);
+                }
+              });
+              await diagnostic('reciprocal native presence online',async()=>{
+                await Promise.all([host,guest].map(async p=>{await expect(p.getByTestId('friend-status')).toHaveText('ONLINE',{timeout:90000});await expect(p.getByTestId('friend-invite')).toBeEnabled();}));
+              });
+              r.peerCounts.afterPresence={host:await peerCounts(host),guest:await peerCounts(guest)};
+              await diagnostic('host friend invite and recipient real dialog',async()=>{
+                await host.getByTestId('friend-invite').click();
+                await expect(guest.getByTestId('duel-invite-dialog')).toBeVisible({timeout:30000});
+              });
+              await diagnostic('recipient accepts and both real HUDs open',async()=>{
+                await guest.getByTestId('duel-invite-dialog').getByRole('button',{name:'✓ ACCEPT'}).click();
+                await Promise.all([host,guest].map(async p=>{await expect(p.getByTestId('hud')).toBeVisible({timeout:60000});await expect(p.getByTestId('p1-stats')).toHaveCount(1);await expect(p.getByTestId('p2-stats')).toHaveCount(1);}));
+              });
+              for(const [role,p,key,label] of [['host',host,'ArrowLeft','TURN LEFT'],['guest',guest,'ArrowRight','TURN RIGHT']]){
+                await diagnostic(role+' actual keyboard steering',async()=>{
+                  await focusGameplay(p);await p.keyboard.down(key);
+                  try{await expect(p.getByTestId('propulsion-state')).toContainText(label);}finally{await p.keyboard.up(key);}
+                });
+              }
+              r.peerCounts.afterStart={host:await peerCounts(host),guest:await peerCounts(guest)};
+              await terminal(host,guest,1);
+              await diagnostic('no page errors',()=>assert.equal(r.pageErrors,0));
+              r.result='PASS';
+            }catch(e){r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
+            finally{
+              console.log('FRIEND_NATIVE_RECEIPT '+JSON.stringify(r));
+              await Promise.all(browsers.map(b=>b.close()));
+            }
+          })();
+          JS

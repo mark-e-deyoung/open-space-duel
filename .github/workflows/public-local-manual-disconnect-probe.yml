@@ -1,0 +1,130 @@
+name: Public local manual duel recovery probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-local-manual-disconnect-probe.yml']
+permissions:
+  contents: read
+jobs:
+  recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 516aba88f734941d832bfe4b527addfed66882a3
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Actual loopback-only browser duel + disconnect recovery
+        working-directory: product
+        run: |
+          set -euo pipefail
+          cp ../harness/.github/public-tests/gameplay-focus.cjs ./probe-gameplay-focus.cjs
+          npx --no-install vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/local-preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          for i in {1..30}; do curl --silent --fail http://127.0.0.1:4173/open-space-duel/version.json >/tmp/probe-version.json && break; sleep 1; done
+          node -e "if(require('/tmp/probe-version.json').version !== '0.4.1') process.exit(1)"
+          timeout 220s node <<'JS'
+          const { chromium, firefox, expect } = require('@playwright/test');
+          const { focusGameplay } = require('./probe-gameplay-focus.cjs');
+          const assert = require('node:assert/strict');
+          const origin='http://127.0.0.1:4173', base=origin+'/open-space-duel/';
+          const browsers=[], contexts=[], pages=[];
+          const r={scope:'exact published v0.4.1 source, loopback-only local manual invitation, host-candidate RTC', stages:[], blockedWrites:0, blockedHttp:0, blockedWs:0, pageErrors:0};
+          let current='setup';
+          const stage=s=>{current=s;r.stages.push(s);console.log('STAGE',s);};
+          async function context(engine) {
+            const browser=await engine.launch({timeout:20000}); browsers.push(browser);
+            const c=await browser.newContext({viewport:{width:1120,height:780},serviceWorkers:'block'}); contexts.push(c);
+            await c.route('**/*',async route=>{
+              const request=route.request();
+              if(!['GET','HEAD'].includes(request.method())){r.blockedWrites++;return route.abort();}
+              if(new URL(request.url()).origin!==origin){r.blockedHttp++;return route.abort();}
+              return route.continue();
+            });
+            await c.routeWebSocket('**/*',ws=>{r.blockedWs++;ws.close();});
+            await c.addInitScript(()=>{
+              localStorage.setItem('osd_tutorial_dismissed','true');
+              localStorage.setItem('osd_sound_enabled','false');
+              const Native=window.RTCPeerConnection;
+              window.__localProbePc=[];
+              // Real browser RTC, narrowed to host candidates for this isolated fixture.
+              window.RTCPeerConnection=class extends Native{
+                constructor(config){super({...config,iceServers:[]});window.__localProbePc.push(this);}
+                setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+              };
+            });
+            const p=await c.newPage();pages.push(p);p.setDefaultTimeout(15000);p.setDefaultNavigationTimeout(20000);
+            p.on('pageerror',()=>r.pageErrors++);
+            return p;
+          }
+          async function connected(p){return p.evaluate(()=>window.__localProbePc.some(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0));}
+          (async()=>{
+            try{
+              stage('launch independent Chromium host and Firefox guest');
+              const host=await context(chromium),guest=await context(firefox);
+              r.chromium=browsers[0].version();r.firefox=browsers[1].version();
+              stage('local host opens private match');
+              await host.goto(base,{waitUntil:'domcontentloaded'});
+              await expect(host.getByTestId('main-menu')).toBeVisible();
+              await host.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+              await host.getByTestId('flight-model-select').selectOption('arcade');
+              await host.getByTestId('open-host-card-btn').click();
+              await host.getByTestId('host-manual-btn').click();
+              stage('fresh local offer');
+              const inviteBox=host.getByTestId('invite-link-input');
+              await expect.poll(()=>inviteBox.inputValue(),{timeout:45000}).toContain('#invite=');
+              const invite=await inviteBox.inputValue(); assert.equal(new URL(invite).origin,origin);
+              stage('fresh local answer');
+              await guest.goto(invite,{waitUntil:'domcontentloaded'});
+              const responseBox=guest.getByTestId('response-link-output');
+              await expect.poll(()=>responseBox.inputValue(),{timeout:45000}).toContain('#response=');
+              const response=await responseBox.inputValue(); assert.equal(new URL(response).origin,origin);
+              await host.getByTestId('response-input').fill(response);
+              await host.getByTestId('connect-btn').click();
+              stage('actual connected peer transport');
+              await Promise.all([host,guest].map(p=>expect.poll(()=>connected(p),{timeout:35000}).toBe(true)));
+              stage('both real game surfaces and steering');
+              for(const [role,p,key,label] of [['host',host,'ArrowLeft','TURN LEFT'],['guest',guest,'ArrowRight','TURN RIGHT']]){
+                await expect(p.getByTestId('hud')).toBeVisible(); await expect(p.getByTestId('p1-stats')).toHaveCount(1); await expect(p.getByTestId('p2-stats')).toHaveCount(1);
+                await focusGameplay(p);await p.keyboard.down(key);
+                try{await expect(p.getByTestId('propulsion-state')).toContainText(label);}finally{await p.keyboard.up(key);}
+                stage(role+' steering witnessed');
+              }
+              stage('guest context disconnect');
+              await contexts[1].close();
+              stage('host observes connection lost');
+              const overlay=host.getByTestId('disconnect-overlay');
+              await expect(overlay).toBeVisible({timeout:45000});
+              await expect(overlay).toContainText('CONNECTION LOST');
+              stage('return to base');
+              await host.getByTestId('return-menu-btn').click();
+              await expect(host.getByTestId('main-menu')).toBeVisible();
+              await expect(overlay).toBeHidden();
+              await expect(host.getByTestId('hud')).toBeHidden();
+              await expect.poll(()=>host.evaluate(()=>window.__localProbePc.every(pc=>pc.connectionState==='closed'))).toBe(true);
+              assert.equal(r.pageErrors,0);
+              r.result='PASS';
+            }catch(e){r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
+            finally {
+              console.log('LOCAL_RECOVERY_RECEIPT '+JSON.stringify(r));
+              await Promise.all(browsers.map(b=>b.close()));
+            }
+          })();
+          JS

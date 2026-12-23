@@ -1,0 +1,158 @@
+name: Public loopback relay persistence probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-relay-local-persistence-probe.yml']
+permissions:
+  contents: read
+jobs:
+  relay:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - name: Pinned public relay and NIP-01 loopback event persistence
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d)"
+          name="generic-relay-fixture"
+          vol="generic-relay-fixture-data"
+          image="scsibug/nostr-rs-relay@sha256:03f54bfbffff80a50db62c9287913bd25a2dec08033b56d2122bc2550363d5c5"
+          cleanup() {
+            if docker inspect "$name" >/dev/null 2>&1; then
+              docker logs --tail 40 "$name" || true
+              docker rm -f "$name" >/dev/null || true
+            fi
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          cd "$work"
+          echo "STAGE pinned dependencies"
+          node --version
+          docker --version
+          npm pack --ignore-scripts --silent @noble/secp256k1@3.1.0
+          node --input-type=module -e 'import {createHash} from "node:crypto";import{readFileSync}from"node:fs";const actual=createHash("sha512").update(readFileSync("noble-secp256k1-3.1.0.tgz")).digest("base64");if(actual!=="+F7iS7tUMaNGXcc9X3PjmjvuQnXEuSjCRNzVVA2xAcKXgCaP0dHYz4SFyt4FKNHef7sOP//xihowcySSS7PK9g==")throw Error("npm integrity mismatch");console.log("PACKAGE_INTEGRITY_OK")'
+          tar -xzf noble-secp256k1-3.1.0.tgz
+          docker pull "$image"
+          docker image inspect "$image" --format '{{.Id}} {{.Architecture}} {{json .RepoDigests}}'
+          docker volume create "$vol" >/dev/null
+          cat > config.toml <<'TOML'
+          [info]
+          name = "Disposable relay fixture"
+          relay_url = "ws://127.0.0.1:18080/"
+          [network]
+          address = "0.0.0.0"
+          port = 8080
+          TOML
+          cat > probe.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {schnorr} from './package/index.js';
+
+          const action=process.argv[2], url='ws://127.0.0.1:18080/';
+          const hex=x=>Buffer.from(x).toString('hex');
+          const digest=e=>createHash('sha256').update(JSON.stringify([0,e.pubkey,e.created_at,e.kind,e.tags,e.content])).digest();
+          const stage=x=>console.log('STAGE '+x);
+          function open(){
+            return new Promise((resolve,reject)=>{
+              const ws=new WebSocket(url);
+              const timeout=setTimeout(()=>{ws.close();reject(Error('WebSocket open timed out'));},5000);
+              ws.addEventListener('open',()=>{clearTimeout(timeout);resolve(ws);},{once:true});
+              ws.addEventListener('error',()=>{clearTimeout(timeout);reject(Error('WebSocket open failed'));},{once:true});
+            });
+          }
+          function exchange(ws,request,accept){
+            return new Promise((resolve,reject)=>{
+              const stop=()=>{clearTimeout(timer);ws.removeEventListener('message',onMessage);ws.removeEventListener('error',onError);};
+              const timer=setTimeout(()=>{stop();reject(Error('relay response timed out'));},7000);
+              const onError=()=>{stop();reject(Error('relay exchange failed'));};
+              const onMessage=e=>{
+                try{
+                  const result=accept(JSON.parse(e.data));
+                  if(result!==undefined){stop();resolve(result);}
+                }catch(err){stop();reject(err);}
+              };
+              ws.addEventListener('message',onMessage);
+              ws.addEventListener('error',onError);
+              ws.send(JSON.stringify(request));
+            });
+          }
+          async function checkEvent(e){
+            const id=digest(e);
+            assert.equal(hex(id),e.id,'event canonical hash');
+            assert.equal(await schnorr.verifyAsync(Buffer.from(e.sig,'hex'),id,Buffer.from(e.pubkey,'hex')),true,'event signature');
+          }
+          async function read(e){
+            const ws=await open(); const events=[];
+            try{
+              await exchange(ws,['REQ','fixture-read',{ids:[e.id]}],m=>{
+                if(m[0]==='EVENT'&&m[1]==='fixture-read'){events.push(m[2]);return undefined;}
+                if(m[0]==='EOSE'&&m[1]==='fixture-read')return true;
+                if(m[0]==='CLOSED'&&m[1]==='fixture-read')throw Error('subscription closed');
+                return undefined;
+              });
+              assert.equal(events.length,1,'exactly one matching event');
+              const found=events[0];
+              for(const field of ['id','pubkey','created_at','kind','content','tags','sig'])assert.deepEqual(found[field],e[field],field);
+              await checkEvent(found);
+              ws.send(JSON.stringify(['CLOSE','fixture-read']));
+            }finally{ws.close();}
+          }
+          if(action==='publish'){
+            stage('signed generic event');
+            const {secretKey,publicKey}=schnorr.keygen();
+            assert.equal(publicKey.length,32);
+            const event={pubkey:hex(publicKey),created_at:Math.floor(Date.now()/1000),kind:1,tags:[],content:'disposable persistence witness'};
+            const id=digest(event);
+            event.id=hex(id);event.sig=hex(await schnorr.signAsync(id,secretKey));
+            await checkEvent(event);
+            secretKey.fill(0);
+            const ws=await open();
+            try{
+              stage('publish and positive acknowledgment');
+              await exchange(ws,['EVENT',event],m=>{
+                if(m[0]==='OK'&&m[1]===event.id){assert.equal(m[2],true,'relay accepted event');return true;}
+                return undefined;
+              });
+            }finally{ws.close();}
+            writeFileSync('event.json',JSON.stringify(event));
+            stage('independent retrieval and verification');
+            await read(event);
+            console.log('RELAY_RECEIPT publish_and_read PASS');
+          }else if(action==='read'){
+            stage('reopened client verifies same event after container recreation');
+            await read(JSON.parse(readFileSync('event.json','utf8')));
+            console.log('RELAY_RECEIPT recreation_persistence PASS');
+          }else{throw Error('unknown action');}
+          JS
+          start_relay() {
+            docker run -d --name "$name" --publish 127.0.0.1:18080:8080 \
+              --mount "type=bind,source=$work/config.toml,target=/usr/src/app/config.toml,readonly" \
+              --mount "type=volume,source=$vol,target=/usr/src/app/db" "$image" >/dev/null
+            test "$(docker port "$name" 8080/tcp)" = "127.0.0.1:18080"
+            for i in $(seq 1 30); do
+              if curl --noproxy '*' -fsS --max-time 1 -H 'Accept: application/nostr+json' http://127.0.0.1:18080/ > info.json; then
+                echo "RELAY_RECEIPT http_ready_and_loopback_binding PASS"
+                return 0
+              fi
+              test "$(docker inspect --format '{{.State.Running}}' "$name")" = true || return 1
+              sleep 1
+            done
+            return 1
+          }
+          echo "STAGE clean startup"
+          start_relay
+          timeout 25s node probe.mjs publish
+          echo "STAGE recreate with same disposable volume"
+          docker stop -t 10 "$name" >/dev/null
+          docker logs --tail 20 "$name"
+          docker rm "$name" >/dev/null
+          start_relay
+          timeout 15s node probe.mjs read
+          echo "RELAY_RECEIPT PASS generic local upstream only"

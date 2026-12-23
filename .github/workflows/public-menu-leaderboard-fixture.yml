@@ -1,0 +1,139 @@
+name: Public menu leaderboard local HTTP fixture
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-menu-leaderboard-fixture.yml']
+permissions:
+  contents: read
+jobs:
+  leaderboard:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          VITE_OSD_CONTROL_URL=http://127.0.0.1:4173 npm run build
+          npx --no-install playwright install --with-deps chromium
+      - name: Native loopback GET fixture against published menu
+        working-directory: product
+        run: |
+          timeout 180s node <<'JS'
+          const { chromium, expect } = require('@playwright/test');
+          const assert = require('node:assert/strict');
+          const http = require('node:http');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const origin='http://127.0.0.1:4173', base=origin+'/open-space-duel/';
+          const root=path.resolve('dist');
+          const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.woff2':'font/woff2','.ico':'image/x-icon'};
+          const results={}, safety={blockedWrites:0, blockedHttp:0, blockedWs:0, serverRejectedWrites:0, pageErrors:0};
+          let scenario='populated', requests=[];
+          const server=http.createServer((req,res)=>{
+            if (!['GET','HEAD'].includes(req.method)) {safety.serverRejectedWrites++;res.writeHead(405);res.end();return;}
+            const u=new URL(req.url,origin);
+            if(u.pathname==='/v1/scores/leaderboard'){
+              requests.push({method:req.method,query:u.search,fixture:scenario});
+              if(scenario==='unreachable'){req.socket.destroy();return;}
+              res.writeHead(scenario==='unavailable'?503:200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+              res.end(scenario==='populated'?JSON.stringify([
+                {playerId:'fixture-a',playerName:'FIXTURE PILOT ALPHA',score:4200,matches:4,wins:3},
+                {playerId:'fixture-b',playerName:'FIXTURE PILOT BETA',score:900,matches:2,wins:1}
+              ]):scenario==='malformed'?'{bad': '[]');
+              return;
+            }
+            if(!u.pathname.startsWith('/open-space-duel/')){res.writeHead(404);res.end();return;}
+            const rel=decodeURIComponent(u.pathname.slice('/open-space-duel/'.length))||'index.html';
+            const file=path.resolve(root,rel);
+            if(!file.startsWith(root+path.sep)){res.writeHead(403);res.end();return;}
+            try{
+              const buf=fs.readFileSync(file);
+              res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'});
+              res.end(req.method==='HEAD'?undefined:buf);
+            }catch{res.writeHead(404);res.end();}
+          });
+          (async()=>{
+            let browser;
+            try{
+              await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(4173,'127.0.0.1',resolve);});
+              const version=await (await fetch(base+'version.json')).json();
+              assert.equal(version.version,'0.4.1','fixture serves built 0.4.1');
+              browser=await chromium.launch({timeout:20000,args:['--disable-background-networking']});
+              for(const label of ['populated','empty','unavailable','unreachable','malformed']){
+                scenario=label; requests=[];
+                const c=await browser.newContext({viewport:{width:1120,height:780},locale:'en-US',serviceWorkers:'block'});
+                try{
+                  await c.route('**/*',async route=>{
+                    const req=route.request();
+                    if(!['GET','HEAD'].includes(req.method())){safety.blockedWrites++;return route.abort();}
+                    if(new URL(req.url()).origin!==origin){safety.blockedHttp++;return route.abort();}
+                    return route.continue();
+                  });
+                  await c.routeWebSocket('**/*',ws=>{safety.blockedWs++;ws.close();});
+                  await c.addInitScript(()=>{
+                    localStorage.setItem('osd_tutorial_dismissed','true');
+                    localStorage.setItem('osd_sound_enabled','false');
+                    const Native=window.RTCPeerConnection;
+                    window.RTCPeerConnection=class extends Native{
+                      constructor(config){super({...config,iceServers:[]});}
+                      setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+                    };
+                  });
+                  const page=await c.newPage();
+                  page.setDefaultTimeout(15000);
+                  page.on('pageerror',()=>safety.pageErrors++);
+                  await page.goto(base,{waitUntil:'domcontentloaded',timeout:20000});
+                  await page.getByTestId('leaderboard-btn').click();
+                  const dialog=page.getByTestId('leaderboard-view');
+                  await expect(dialog).toBeVisible();
+                  const result={
+                    fixture:label,
+                    requests:requests.slice(),
+                    visibleText:(await dialog.innerText()).replace(/\s+/g,' ').trim(),
+                    rows:await dialog.getByTestId('leaderboard-rows').locator('tr').allTextContents(),
+                    emptyMessage:await dialog.getByText('No leaderboard scores yet.',{exact:true}).isVisible(),
+                    tableVisible:await dialog.getByRole('table').isVisible()
+                  };
+                  results[label]=result;
+                  console.log('S1 OBSERVED',JSON.stringify(result));
+                  assert.ok(requests.some(r=>r.method==='GET'&&r.query==='?limit=25'),'actual menu issued loopback GET');
+                  assert.equal(requests.every(r=>r.method==='GET'),true,'only leaderboard GET accepted');
+                  if(label==='populated'){
+                    assert.equal(result.rows.length,2,'populated fixture rows');
+                    assert.match(result.visibleText,/FIXTURE PILOT ALPHA/);
+                    assert.match(result.visibleText,/FIXTURE PILOT BETA/);
+                    assert.equal(result.emptyMessage,false);
+                    assert.equal(result.tableVisible,true);
+                  }else if(label==='empty'){
+                    assert.equal(result.rows.length,0);
+                    assert.equal(result.emptyMessage,true);
+                    assert.equal(result.tableVisible,false);
+                  }
+                  await dialog.getByRole('button',{name:'BACK'}).click();
+                  await expect(dialog).toBeHidden();
+                }finally{await c.close();}
+              }
+              console.log('S1 SAFETY',JSON.stringify(safety));
+              assert.equal(safety.serverRejectedWrites,0,'no writes reached local fixture');
+              assert.equal(safety.pageErrors,0,'no page errors');
+              const confounded=['unavailable','unreachable','malformed'].filter(s=>
+                results[s].visibleText===results.empty.visibleText &&
+                results[s].emptyMessage===results.empty.emptyMessage &&
+                results[s].tableVisible===results.empty.tableVisible &&
+                results[s].rows.length===results.empty.rows.length);
+              console.log('S1 EMPTY_VS_ERROR',JSON.stringify({confounded}));
+              assert.equal(confounded.length,0,'S1 product acceptance: failed response must not appear identical to a successful empty leaderboard: '+confounded.join(', '));
+            }catch(e){console.error('S1 FIRST FAILURE',e.stack);process.exitCode=1;}
+            finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
+          })();
+          JS

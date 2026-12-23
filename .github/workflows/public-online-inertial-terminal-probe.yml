@@ -1,0 +1,295 @@
+name: Public local-link online inertial terminal probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-online-inertial-terminal-probe.yml']
+permissions:
+  contents: read
+jobs:
+  terminal:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 516aba88f734941d832bfe4b527addfed66882a3
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Actual loopback-only online inertial duel terminal result
+        working-directory: product
+        run: |
+          set -euo pipefail
+          cp ../harness/.github/public-tests/gameplay-focus.cjs ./probe-gameplay-focus.cjs
+          npx --no-install vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/local-preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          for i in {1..30}; do curl --silent --fail http://127.0.0.1:4173/open-space-duel/version.json >/tmp/probe-version.json && break; sleep 1; done
+          node -e "if(require('/tmp/probe-version.json').version !== '0.4.1') process.exit(1)"
+          timeout 320s node <<'JS'
+          const { chromium, firefox, expect } = require('@playwright/test');
+          const { focusGameplay } = require('./probe-gameplay-focus.cjs');
+          const assert = require('node:assert/strict');
+          const origin='http://127.0.0.1:4173', base=origin+'/open-space-duel/';
+          const browsers=[], contexts=[], pages=[];
+          const r={assertions:{},peerCounts:{},scope:'exact published v0.4.1 source, loopback-only manual-link Chromium host Firefox guest, actual inertial inputs and terminal result', stages:[],lifeProgress:[],aimBursts:0,thrustBursts:0,renderedShipSamples:0, blockedWrites:0, blockedHttp:0, blockedWs:0, pageErrors:0};
+          let current='setup';
+          const stage=s=>{current=s;r.stages.push(s);console.log('STAGE',s);};
+          async function context(engine) {
+            const browser=await engine.launch({timeout:20000}); browsers.push(browser);
+            const c=await browser.newContext({viewport:{width:1120,height:780},serviceWorkers:'block'}); contexts.push(c);
+            await c.route('**/*',async route=>{
+              const request=route.request();
+              if(!['GET','HEAD'].includes(request.method())){r.blockedWrites++;return route.abort();}
+              if(new URL(request.url()).origin!==origin){r.blockedHttp++;return route.abort();}
+              return route.continue();
+            });
+            await c.routeWebSocket('**/*',ws=>{r.blockedWs++;ws.close();});
+            await c.addInitScript(()=>{
+              localStorage.setItem('osd_tutorial_dismissed','true');
+              localStorage.setItem('osd_sound_enabled','false');
+              const Native=window.RTCPeerConnection;
+              window.__localProbePc=[];
+              window.__modeWitness={send:{handshake:0,ack:0,states:0,inertial:0,other:0},receive:{handshake:0,ack:0,states:0,inertial:0,other:0}};
+              const observe=(direction,data)=>{
+                if(typeof data!=='string'||data.length>1000000)return;
+                const m=window.__modeWitness[direction];
+                // Count all frames by category; sample every 10th state and the first, no raw payload logged.
+                if(data.startsWith('{"type":"state"')){
+                  m.states++;
+                  if(m.states!==1&&m.states%10!==0)return;
+                }else if(!data.startsWith('{"type":"handshake"')&&!data.startsWith('{"type":"handshake_ack"'))return;
+                try{
+                  const value=JSON.parse(data);
+                  const mode=value.type==='state'?value.state?.settings?.flightMode:value.session?.flightMode;
+                  if(value.type==='handshake')m.handshake++;
+                  else if(value.type==='handshake_ack')m.ack++;
+                  if(mode==='inertial')m.inertial++;
+                  else m.other++;
+                }catch{m.other++;}
+              };
+              const nativeSend=RTCDataChannel.prototype.send;
+              RTCDataChannel.prototype.send=function(data){const out=nativeSend.apply(this,arguments);if(this.label==='game')observe('send',data);return out;};
+              const observeChannel=dc=>dc.addEventListener('message',e=>observe('receive',e.data));
+              window.__localProbeGame=new Set();
+              // Real browser RTC, narrowed to host candidates for this isolated fixture.
+              window.RTCPeerConnection=class extends Native{
+                constructor(config){super({...config,iceServers:[]});window.__localProbePc.push(this);this.addEventListener('datachannel',e=>{if(e.channel.label==='game'){window.__localProbeGame.add(this);observeChannel(e.channel);}});}
+                createDataChannel(label,options){const dc=super.createDataChannel(label,options);if(label==='game'){window.__localProbeGame.add(this);observeChannel(dc);}return dc;}
+                setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+              };
+                // Read-only observation of the native standard ship hull strokes; native draw calls forwarded.
+                const proto=CanvasRenderingContext2D.prototype,translate=proto.translate,rotate=proto.rotate,begin=proto.beginPath,move=proto.moveTo,line=proto.lineTo,stroke=proto.stroke,setTransform=proto.setTransform;
+                const meta=new WeakMap(),path=new WeakMap();
+                window.__renderedShips={};
+                const isGame=ctx=>ctx.canvas.id==='game-canvas';
+                proto.setTransform=function(){const out=setTransform.apply(this,arguments);if(isGame(this))window.__renderedShips={};return out;};
+                proto.translate=function(x,y){const out=translate.apply(this,arguments);if(isGame(this))meta.set(this,{x,y,heading:null});return out;};
+                proto.rotate=function(angle){const out=rotate.apply(this,arguments);const m=meta.get(this);if(m&&m.heading===null)m.heading=angle;return out;};
+                proto.beginPath=function(){const out=begin.apply(this,arguments);if(isGame(this))path.set(this,[]);return out;};
+                proto.moveTo=function(x,y){const out=move.apply(this,arguments);if(path.has(this))path.get(this).push([x,y]);return out;};
+                proto.lineTo=function(x,y){const out=line.apply(this,arguments);if(path.has(this))path.get(this).push([x,y]);return out;};
+                proto.stroke=function(){const out=stroke.apply(this,arguments);const m=meta.get(this),q=path.get(this);if(m&&Number.isFinite(m.heading)&&q&&JSON.stringify(q)==='[[10,0],[-10,8],[-5,0],[-10,-8]]'){const tag=this.strokeStyle==='#00ffcc'?'p1':this.strokeStyle==='#ff00ff'?'p2':null;if(tag)window.__renderedShips[tag]={...m,t:performance.now()};}return out;};
+            });
+            return openPage(c);
+          }
+          async function openPage(c){
+            const p=await c.newPage();pages.push(p);p.setDefaultTimeout(15000);p.setDefaultNavigationTimeout(20000);
+            p.on('pageerror',()=>r.pageErrors++);
+            return p;
+          }
+          async function connected(p){return p.evaluate(()=>[...window.__localProbeGame].filter(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0).length===1);}
+          async function peerCounts(p){return p.evaluate(()=>{const all=window.__localProbePc,game=[...window.__localProbeGame],background=all.filter(pc=>!window.__localProbeGame.has(pc));const count=pcs=>({total:pcs.length,states:pcs.reduce((out,pc)=>{out[pc.connectionState]=(out[pc.connectionState]||0)+1;return out;},{})});return {all:count(all),game:count(game),background:count(background),allClosed:all.every(pc=>pc.connectionState==='closed')};});}
+          async function diagnostic(label,fn){stage(label);try{await fn();r.assertions[label]='PASS';}catch(e){r.assertions[label]='FAIL:'+(e.name||'Error');}console.log('ASSERTION',label,r.assertions[label]);if(r.assertions[label]!=='PASS')throw Error('assertion failed');}
+          async function gameState(p,expectedTotal,expectedConnected,expectedClosed){
+            return p.evaluate(({total,connected,closed})=>{
+              const pcs=[...window.__localProbeGame];
+              return pcs.length===total&&pcs.filter(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0).length===connected&&pcs.filter(pc=>pc.connectionState==='closed').length===closed;
+            },{total:expectedTotal,connected:expectedConnected,closed:expectedClosed});
+          }
+          async function hostOffer(host,n){
+            stage('duel '+n+' host normal menu route');
+            await expect(host.getByTestId('main-menu')).toBeVisible();
+            await host.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+            await host.getByTestId('preset-select').selectOption('duel');
+            await host.getByTestId('flight-model-select').selectOption('inertial');
+            await expect(host.getByTestId('flight-model-select')).toHaveValue('inertial');
+            await host.getByTestId('series-select').selectOption('1');
+            await host.getByRole('tab',{name:'PILOT 1',exact:true}).click();
+            await host.getByTestId('ship-card-standard').click();
+            await expect(host.getByTestId('stat-focus-slider')).toHaveValue('0');
+            await host.getByTestId('open-host-card-btn').click();
+            await host.getByTestId('host-manual-btn').click();
+            stage('duel '+n+' fresh offer');
+            const box=host.getByTestId('invite-link-input');
+            await expect.poll(()=>box.inputValue(),{timeout:45000}).toContain('#invite=');
+            const invite=await box.inputValue(); assert.equal(new URL(invite).origin,origin);return invite;
+          }
+          async function joinGuest(host,guest,n,invite){
+            stage('duel '+n+' fresh answer');
+            await guest.goto(invite,{waitUntil:'domcontentloaded'});
+            const box=guest.getByTestId('response-link-output');
+            await expect.poll(()=>box.inputValue(),{timeout:45000}).toContain('#response=');
+            const response=await box.inputValue(); assert.equal(new URL(response).origin,origin);
+            await host.getByTestId('response-input').fill(response);
+            await host.getByTestId('connect-btn').click();
+            await diagnostic('duel '+n+' unique connected game peers',()=>Promise.all([
+              expect.poll(()=>gameState(host,n,1,n-1),{timeout:35000}).toBe(true),
+              expect.poll(()=>gameState(guest,1,1,0),{timeout:35000}).toBe(true)
+            ]));
+            r.peerCounts['duel'+n+'Connected']={host:await peerCounts(host),guest:await peerCounts(guest)};
+            for(const [role,p,key,label] of n===1?[['host',host,'ArrowLeft','TURN LEFT'],['guest',guest,'ArrowRight','TURN RIGHT']]:[['host',host,'ArrowRight','TURN RIGHT'],['guest',guest,'ArrowLeft','TURN LEFT']]){
+              await diagnostic('duel '+n+' '+role+' real game and steering',async()=>{
+                await expect(p.getByTestId('hud')).toBeVisible(); await expect(p.getByTestId('p1-stats')).toHaveCount(1); await expect(p.getByTestId('p2-stats')).toHaveCount(1);
+                await focusGameplay(p);await p.keyboard.down(key);
+                try{await expect(p.getByTestId('propulsion-state')).toContainText(label);}finally{await p.keyboard.up(key);}
+              });
+            }
+            return response;
+          }
+          async function terminal(host,guest){
+            const hud=host.getByTestId('hud');
+            const p1=host.getByTestId('p1-stats'),p2=host.getByTestId('p2-stats');
+            const lives=async loc=>{const t=await loc.locator('div').nth(2).textContent();return (t.match(/❤/g)||[]).length;};
+            const name=async loc=>loc.locator('div').nth(0).textContent();
+            const p1Name=await name(p1),p2Name=await name(p2);
+            assert(p1Name&&p2Name&&p1Name!==p2Name,'local pilot names distinct');
+            await expect(guest.getByTestId('p1-stats').locator('div').nth(0)).toHaveText(p2Name);
+            await expect(guest.getByTestId('p2-stats').locator('div').nth(0)).toHaveText(p1Name);
+            assert.deepEqual([await lives(p1),await lives(p2)],[3,3]);
+            r.lifeProgress.push([3,3]);
+            await focusGameplay(host);
+            stage('observe actual rendered standard hulls on host');
+            const ships=()=>host.evaluate(()=>window.__renderedShips);
+            await expect.poll(async()=>{const s=await ships();return !!s.p1&&!!s.p2;}).toBe(true);
+            const shortest=(d,period)=>d>period/2?d-period:d< -period/2?d+period:d;
+            const vector=s=>{const x=shortest(s.p2.x-s.p1.x,1200),y=shortest(s.p2.y-s.p1.y,900);return {distance:Math.hypot(x,y),bearing:Math.atan2(y,x)};};
+            const error=s=>Math.atan2(Math.sin(vector(s).bearing-s.p1.heading),Math.cos(vector(s).bearing-s.p1.heading));
+            const captureLives=async()=>{
+              const pair=[await lives(p1),await lives(p2)],last=r.lifeProgress[r.lifeProgress.length-1];
+              if(pair[0]!==last[0]||pair[1]!==last[1]){r.lifeProgress.push(pair);console.log('LIVES',pair.join(','));}
+              return pair;
+            };
+            const pulse=async(key,ms)=>{await host.keyboard.down(key);try{await host.waitForTimeout(ms);}finally{await host.keyboard.up(key);}};
+            const overlay=host.getByTestId('game-over-overlay');
+            stage('adaptive real keyboard aim and fire across observed actual world');
+            const deadline=Date.now()+120000;
+            while(Date.now()<deadline){
+              const pair=await captureLives();
+              if(pair.includes(0)||await overlay.isVisible())break;
+              const a=await ships();
+              await host.waitForTimeout(55);
+              const b=await ships();
+              if(!a.p1||!a.p2||!b.p1||!b.p2){await host.waitForTimeout(80);continue;}
+              const dt=(b.p1.t-a.p1.t)/1000;
+              if(dt<0.015||dt>0.25)continue;
+              r.renderedShipSamples++;
+              const max=Math.PI*1.5,accel=max*4;
+              const measured=Math.atan2(Math.sin(b.p1.heading-a.p1.heading),Math.cos(b.p1.heading-a.p1.heading))/dt;
+              const speed=Math.max(-max,Math.min(max,measured));
+              const delta=error(b),target=vector(b);
+              const desired=Math.sign(delta)*Math.min(max,Math.sqrt(2*accel*Math.abs(delta)),Math.abs(delta)*4);
+              const dv=desired-speed;
+              // Fire when aligned or rotating toward the target; pulse real RCS to brake/accelerate.
+              const predicted=Math.atan2(Math.sin(delta-speed*0.12),Math.cos(delta-speed*0.12));
+              const firing=target.distance<620&&(Math.abs(delta)<0.42||Math.abs(predicted)<0.42);
+              if(firing){await host.keyboard.down('j');r.aimBursts++;}
+              try{
+                if(Math.abs(dv)>0.25){
+                  await pulse(dv<0?'a':'d',Math.max(20,Math.min(110,Math.abs(dv)/accel*1000)));
+                }else{
+                  await host.waitForTimeout(70);
+                }
+                if(target.distance>530&&Math.abs(delta)<0.4){
+                  r.thrustBursts++;await pulse('w',100);
+                }
+                if(firing)await host.waitForTimeout(90);
+              }finally{if(firing)await host.keyboard.up('j');}
+              await host.waitForTimeout(15);
+            }
+            stage('require true host terminal result and final lives');
+            const finalLives=await captureLives();
+            assert(finalLives.includes(0));
+            await expect(overlay).toBeVisible({timeout:15000});
+            r.finalLives=await captureLives();
+            assert(r.finalLives.includes(0));
+            const title=r.finalLives[0]>0||r.finalLives[1]>0?'SERIES COMPLETE':'MISSION OVER';
+            const winner=r.finalLives[0]>0?p1Name:r.finalLives[1]>0?p2Name:null;
+            const expectedWinner=winner?winner+' WINS':'';
+            const parseScore=s=>Number(s.replace(/[^0-9-]/g,''));
+            async function readResult(p){
+              await expect(p.getByTestId('game-over-overlay')).toBeVisible({timeout:15000});
+              await expect(p.getByTestId('game-over-title')).toHaveText(title);
+              await expect(p.getByTestId('game-over-winner')).toHaveText(expectedWinner);
+              const rows=p.getByTestId('final-scores').locator('p');
+              await expect(rows).toHaveCount(2);
+              const scores=new Map();
+              for(let i=0;i<2;i++){
+                const n=await rows.nth(i).locator('span').nth(0).textContent();
+                const display=await rows.nth(i).locator('span').nth(1).textContent();
+                assert([p1Name,p2Name].includes(n)&&!scores.has(n)&&/^\d+$/.test(display));
+                const score=parseScore(display);assert(Number.isSafeInteger(score)&&score>=0);scores.set(n,score);
+              }
+              const stats=[p.getByTestId('p1-stats'),p.getByTestId('p2-stats')];
+              const liveByName=new Map();
+              for(const loc of stats){
+                const n=await name(loc),hudScore=parseScore(await loc.locator('div').nth(1).textContent());
+                assert(scores.has(n));assert.equal(scores.get(n),hudScore);liveByName.set(n,await lives(loc));
+              }
+              assert.deepEqual([liveByName.get(p1Name),liveByName.get(p2Name)],r.finalLives);
+              return [scores.get(p1Name),scores.get(p2Name)];
+            }
+            await diagnostic('host game-over and HUD agree',async()=>{r.hostScores=await readResult(host);});
+            r.outcome=winner===p1Name?'HOST WINS':winner===p2Name?'GUEST WINS':'DRAW';r.terminalTitle=title;
+            await diagnostic('guest terminal outcome and scores agree',async()=>{r.guestScores=await readResult(guest);assert.deepEqual(r.guestScores,r.hostScores);});
+            stage('concurrent actual return to menu');
+            await Promise.all([host,guest].map(p=>expect(p.getByTestId('restart-btn')).toHaveText('RETURN TO BASE')));
+            await Promise.all([host,guest].map(p=>p.getByTestId('restart-btn').click()));
+            for(const [role,p] of [['host',host],['guest',guest]]){
+              await diagnostic(role+' return to base and owned peer closes',async()=>{
+                await expect(p.getByTestId('main-menu')).toBeVisible();
+                await expect(p.getByTestId('hud')).toBeHidden();
+                await expect(p.getByTestId('game-over-overlay')).toBeHidden();
+                await expect.poll(()=>gameState(p,1,0,1)).toBe(true);
+              });
+            }
+            r.peerCounts.afterReturn={host:await peerCounts(host),guest:await peerCounts(guest)};
+          }
+          (async()=>{
+            try{
+              stage('launch independent Chromium host and Firefox guest');
+              const host=await context(chromium),guest=await context(firefox);
+              r.chromium=browsers[0].version();r.firefox=browsers[1].version();
+              await host.goto(base,{waitUntil:'domcontentloaded'});
+              const offer=await hostOffer(host,1);
+              await joinGuest(host,guest,1,offer);
+              await diagnostic('inertial negotiated and actual game state transmitted',async()=>{
+                await expect.poll(async()=>{const h=await host.evaluate(()=>window.__modeWitness),g=await guest.evaluate(()=>window.__modeWitness);return h.send.states>0&&g.receive.states>0&&h.send.inertial>0&&g.receive.inertial>0&&h.send.ack>0&&g.receive.ack>0&&h.send.other===0&&g.receive.other===0;},{timeout:20000}).toBe(true);
+              });
+              await terminal(host,guest);
+              r.modeWitness={host:await host.evaluate(()=>window.__modeWitness),guest:await guest.evaluate(()=>window.__modeWitness)};
+              await diagnostic('no sampled mode mismatch',()=>{for(const who of Object.values(r.modeWitness))for(const direction of Object.values(who))assert.equal(direction.other,0);});
+              await diagnostic('no page errors',()=>assert.equal(r.pageErrors,0));
+              r.result='PASS';
+            }catch(e){r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
+            finally{
+              if(!r.modeWitness&&pages.length>=2){try{r.modeWitness={host:await pages[0].evaluate(()=>window.__modeWitness),guest:await pages[1].evaluate(()=>window.__modeWitness)};}catch{r.modeWitnessUnavailable=true;}}
+              console.log('ONLINE_INERTIAL_TERMINAL_RECEIPT '+JSON.stringify(r));
+              await Promise.all(browsers.map(b=>b.close()));
+            }
+          })();
+          JS

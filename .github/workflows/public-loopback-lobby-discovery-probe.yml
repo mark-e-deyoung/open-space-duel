@@ -1,0 +1,207 @@
+name: Public loopback lobby discovery probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-loopback-lobby-discovery-probe.yml']
+permissions:
+  contents: read
+jobs:
+  discovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Exact lobby component with isolated native browsers and disposable relay
+        working-directory: product
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d /tmp/lobby-probe.XXXXXX)"
+          name="generic-lobby-relay"
+          vol="generic-lobby-relay-data"
+          image="scsibug/nostr-rs-relay@sha256:03f54bfbffff80a50db62c9287913bd25a2dec08033b56d2122bc2550363d5c5"
+          cleanup() {
+            if [ -n "${proxy:-}" ]; then kill "$proxy" 2>/dev/null || true; wait "$proxy" 2>/dev/null || true; fi
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          test "$(git rev-parse HEAD)" = "060c4af0ab07aac95db37b228d2cfbefc5fdb638"
+          test "$(git hash-object src/game/net/lobby.ts)" = "854670559b70350e3c5f7326a8f8010507c400b9"
+          test "$(git hash-object src/network/remoteDuelHost.ts)" = "e49bf538685bc571d6d8b8f155cab2e065f41ad2"
+          echo "LOBBY_STAGE exact source hashes verified"
+          docker pull "$image"
+          docker volume create "$vol" >/dev/null
+          cat >"$work/config.toml" <<'TOML'
+          [info]
+          name = "Disposable discovery fixture"
+          relay_url = "ws://127.0.0.1:18080/"
+          [network]
+          address = "0.0.0.0"
+          port = 8080
+          TOML
+          docker run -d --name "$name" --publish 127.0.0.1:18080:8080 \
+            --mount "type=bind,source=$work/config.toml,target=/usr/src/app/config.toml,readonly" \
+            --mount "type=volume,source=$vol,target=/usr/src/app/db" "$image" >/dev/null
+          test "$(docker port "$name" 8080/tcp)" = "127.0.0.1:18080"
+          ready=no
+          for i in $(seq 1 30); do
+            if curl --noproxy '*' -fsS --max-time 1 -H 'Accept: application/nostr+json' http://127.0.0.1:18080/ >/dev/null; then ready=yes; break; fi
+            sleep 1
+          done
+          test "$ready" = yes
+          echo "LOBBY_STAGE pinned relay loopback ready"
+          cat > probe-entry.ts <<'TS'
+          import { LobbyManager } from './src/game/net/lobby';
+          let games: any[] = [];
+          const manager = new LobbyManager(value => { games = value; }, {
+            relayUrls: ['ws://127.0.0.1:18080/'], turnUrls: [],
+          });
+          Object.assign(window, {
+            probe: {
+              start: () => manager.startHosting('fixture-room-r030', 'nostr', 'standard', 'Fixture Pilot'),
+              stop: () => manager.stopHosting(),
+              close: () => manager.close(),
+              games: () => games,
+            },
+          });
+          TS
+          ./node_modules/.bin/esbuild probe-entry.ts --bundle --platform=browser --format=iife --outfile=probe-bundle.js
+          cat > "$work/host-proxy.cjs" <<'JS'
+          const net=require('node:net');
+          const fs=require('node:fs');
+          const sock=process.argv[2];
+          const server=net.createServer(a=>{
+            const b=net.createConnection(18080,'127.0.0.1');
+            a.on('error',()=>b.destroy()); b.on('error',()=>a.destroy());
+            a.on('close',()=>b.destroy()); b.on('close',()=>a.destroy());
+            a.pipe(b); b.pipe(a);
+          });
+          server.listen(sock,()=>{fs.chmodSync(sock,0o600);console.log('LOBBY_STAGE host unix forwarding ready');});
+          JS
+          node "$work/host-proxy.cjs" "$work/relay.sock" &
+          proxy=$!
+          for i in $(seq 1 20); do test -S "$work/relay.sock" && break; sleep .2; done
+          test -S "$work/relay.sock"
+          cat > probe-driver.cjs <<'JS'
+          const {chromium,firefox}=require('@playwright/test');
+          const fs=require('node:fs'), http=require('node:http'), net=require('node:net'), assert=require('node:assert/strict');
+          const sock=process.argv[2], origin='http://127.0.0.1:4173', relay='ws://127.0.0.1:18080/';
+          const browsers=[],pages=[], r={scope:'exact v0.4.1 LobbyManager + parser; separate native browser engines; isolated namespace and local relay',stages:[],allowedWs:0,blockedWs:0,blockedHttp:0,pageErrors:0,pcCount:0};
+          let current='setup', relayConnections=0;
+          const stage=x=>{current=x;r.stages.push(x);console.log('LOBBY_STAGE '+x)};
+          const forward=net.createServer(a=>{
+            relayConnections++;
+            const b=net.createConnection(sock);
+            a.on('error',()=>b.destroy());b.on('error',()=>a.destroy());
+            a.on('close',()=>b.destroy());b.on('close',()=>a.destroy());
+            a.pipe(b);b.pipe(a);
+          });
+          const web=http.createServer((req,res)=>{
+            if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><script src="/probe-bundle.js"></script>');}
+            else if(req.url==='/probe-bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'}).end(fs.readFileSync('probe-bundle.js'));}
+            else{res.writeHead(404).end();}
+          });
+          const listen=(server,port)=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve)});
+          async function context(engine){
+            const browser=await engine.launch({timeout:20000});browsers.push(browser);
+            const c=await browser.newContext({serviceWorkers:'block'});
+            await c.route('**/*',route=>{
+              const req=route.request();
+              if(new URL(req.url()).origin!==origin||!['GET','HEAD'].includes(req.method())){r.blockedHttp++;return route.abort();}
+              return route.continue();
+            });
+            await c.routeWebSocket('**/*',ws=>{
+              if(ws.url()===relay){r.allowedWs++;ws.connectToServer();}
+              else{r.blockedWs++;ws.close();}
+            });
+            await c.addInitScript(()=>{
+              const Native=window.RTCPeerConnection;
+              window.__probePcs=[];
+              window.RTCPeerConnection=class extends Native{
+                constructor(config){super({...config,iceServers:[]});window.__probePcs.push(this);}
+                setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+              };
+            });
+            const p=await c.newPage();pages.push(p);
+            p.on('pageerror',()=>r.pageErrors++);
+            await p.goto(origin+'/',{waitUntil:'domcontentloaded'});
+            await p.waitForFunction(()=>window.probe!==undefined,{},{timeout:10000});
+            return p;
+          }
+          (async()=>{
+            try{
+              await Promise.all([listen(forward,18080),listen(web,4173)]);
+              stage('separate browser engines start real LobbyManager');
+              const host=await context(chromium), guest=await context(firefox);
+              r.chromium=browsers[0].version();r.firefox=browsers[1].version();
+              assert.equal(await host.evaluate(()=>window.probe.games().length),0);
+              assert.equal(await guest.evaluate(()=>window.probe.games().length),0);
+              stage('initial empty directory');
+              await host.evaluate(()=>window.probe.start());
+              stage('await actual fresh lobby advertisement');
+              await guest.waitForFunction(()=>window.probe.games().some(g=>g.duelId==='fixture-room-r030'),{},{timeout:60000});
+              const fresh=await guest.evaluate(()=>window.probe.games());
+              assert.equal(fresh.length,1);
+              const g=fresh[0];
+              for(const [k,v] of Object.entries({duelId:'fixture-room-r030',title:'Fixture Pilot',hostName:'Fixture Pilot',source:'p2p',strategy:'nostr',state:'waiting',shipClass:'standard'}))assert.equal(g[k],v,k);
+              assert.ok(Date.now()-g.lastSeen<12000);
+              r.freshAdvertisement='PASS';stage('exact expected advertisement fields');
+              stage('observe genuine heartbeat refresh');
+              await guest.waitForFunction(prev=>window.probe.games().some(g=>g.duelId==='fixture-room-r030'&&g.lastSeen>prev),g.lastSeen,{timeout:13000});
+              r.heartbeat='PASS';
+              await host.evaluate(()=>window.probe.stop());
+              stage('host stops broadcasting; both clients remain connected');
+              const lastSeen=await guest.evaluate(()=>window.probe.games()[0].lastSeen);
+              const bothConnected=await Promise.all([host,guest].map(p=>p.evaluate(()=>window.__probePcs.some(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0))));
+              assert.deepEqual(bothConnected,[true,true]);
+              await guest.waitForFunction(()=>window.probe.games().length===0,{},{timeout:24000});
+              r.expiryMs=Date.now()-lastSeen;assert.ok(r.expiryMs>=12000&&r.expiryMs<24000);
+              assert.equal(await guest.evaluate(()=>window.__probePcs.some(pc=>pc.connectionState==='connected')),true);
+              r.expiry='PASS';stage('stale advertisement removed without peer disconnect');
+              r.pcCount=(await Promise.all([host,guest].map(p=>p.evaluate(()=>window.__probePcs.length)))).reduce((a,b)=>a+b,0);
+              assert.ok(r.allowedWs>=2&&relayConnections>=2);
+              assert.equal(r.blockedWs,0);
+              assert.equal(r.blockedHttp,0);
+              assert.equal(r.pageErrors,0);
+              r.result='PASS';
+            }catch(e){r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
+            finally{
+              r.relayConnections=relayConnections;
+              for(const p of pages)try{await p.evaluate(()=>window.probe.close());}catch{}
+              await Promise.all(browsers.map(b=>b.close()));
+              web.close();forward.close();
+              console.log('LOBBY_DISCOVERY_RECEIPT '+JSON.stringify(r));
+            }
+          })();
+          JS
+          # After pinned dependencies are installed, run the product fixture in an
+          # OS network namespace with only loopback. Unix IPC forwards a single
+          # local relay port; no default route, DNS, external HTTP/WebSocket/ICE.
+          nodebin="$(command -v node)"
+          uid="$(id -u)"; gid="$(id -g)"
+          sudo unshare --net -- bash -c '
+            set -Eeuo pipefail
+            ip link set lo up
+            test "$(ip -o link show | wc -l)" = 1
+            test -z "$(ip route show)"
+            test -z "$(ip -6 route show)"
+            echo "LOBBY_STAGE isolated namespace only loopback; no routes"
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env HOME="$3" timeout 150s "$4" probe-driver.cjs "$5"
+          ' _ "$uid" "$gid" "$HOME" "$nodebin" "$work/relay.sock"
+          echo "LOBBY_STAGE fixture process completed"

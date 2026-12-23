@@ -1,0 +1,217 @@
+name: Public score proxy contract fixture
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-score-proxy-contract.yml']
+permissions:
+  contents: read
+jobs:
+  public-score-proxy-contract:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - name: Preserve exact published baseline
+        working-directory: product
+        run: |
+          test "$(git hash-object src/network/scoresClient.ts)" = fd34d8a2f9c25bc85306db1364f3be52635133c7
+          cp src/network/scoresClient.ts r032-baseline.mts
+      - name: Apply exact public candidate 73 ephemerally
+        working-directory: product
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          def replace(file, old, new):
+              p = Path(file)
+              source = p.read_text()
+              assert source.count(old) == 1, (file, old)
+              p.write_text(source.replace(old, new))
+          f = 'src/network/scoresClient.ts'
+          replace(f, 'export interface RecentMatch {', """export type LeaderboardStatus = 'ready' | 'empty' | 'unavailable';
+          export type MenuLeaderboardResult =
+            | { status: 'ready'; entries: LeaderboardEntry[] }
+            | { status: 'empty' | 'unavailable'; entries: [] };
+
+          function isLeaderboardEntry(value: unknown): value is LeaderboardEntry {
+            if (value === null || typeof value !== 'object') return false;
+            const row = value as Record<string, unknown>;
+            return typeof row.playerId === 'string' &&
+              typeof row.playerName === 'string' &&
+              typeof row.score === 'number' && Number.isFinite(row.score) &&
+              typeof row.matches === 'number' && Number.isSafeInteger(row.matches) &&
+              row.matches >= 0 &&
+              typeof row.wins === 'number' && Number.isSafeInteger(row.wins) &&
+              row.wins >= 0 && row.wins <= row.matches;
+          }
+
+          export interface RecentMatch {""")
+          replace(f, '  async recentMatches(limit = 25): Promise<RecentMatch[]> {', """  /** Direct HTTP menu path; legacy peer/proxy leaderboard API remains unchanged. */
+            async menuLeaderboard(limit = 25): Promise<MenuLeaderboardResult> {
+              const data = await this.httpFetch<unknown>(
+                '/v1/scores/leaderboard?limit=' + limit,
+              );
+              if (!Array.isArray(data) || !data.every(isLeaderboardEntry)) {
+                return { status: 'unavailable', entries: [] };
+              }
+              return data.length === 0
+                ? { status: 'empty', entries: [] }
+                : { status: 'ready', entries: data };
+            }
+
+            async recentMatches(limit = 25): Promise<RecentMatch[]> {""")
+          f = 'src/main.ts'
+          replace(f, """  const entries = await scoresClient.leaderboard(25);
+            mainMenu.showLeaderboard(entries, () => {
+              sideArt.resize();
+              mainMenu.show();
+            });""", """  const result = await scoresClient.menuLeaderboard(25);
+            mainMenu.showLeaderboard(result.entries, () => {
+              sideArt.resize();
+              mainMenu.show();
+            }, result.status);""")
+          f = 'src/ui/menu.ts'
+          replace(f, "import { LeaderboardView } from './leaderboardView';", """import { LeaderboardView } from './leaderboardView';
+          import type { LeaderboardStatus } from '../network/scoresClient';""")
+          replace(f, """      wins: number;
+              }>,
+              onClose: () => void,
+            ) {""", """      wins: number;
+              }>,
+              onClose: () => void,
+              status?: LeaderboardStatus,
+            ) {""")
+          replace(f, '    view.show(entries);', '    view.show(entries, status);')
+          f = 'src/ui/leaderboardView.ts'
+          replace(f, "import type { LeaderboardEntry } from '../network/scoresClient';", "import type { LeaderboardEntry, LeaderboardStatus } from '../network/scoresClient';")
+          replace(f, """  public render(entries: readonly LeaderboardDisplayEntry[]): void {
+              const models = buildLeaderboardRows(entries);
+              this.empty.hidden = models.length > 0;
+              this.table.hidden = models.length === 0;""", """  public render(
+              entries: readonly LeaderboardDisplayEntry[],
+              status: LeaderboardStatus = entries.length ? 'ready' : 'empty',
+            ): void {
+              const models = status === 'unavailable' ? [] : buildLeaderboardRows(entries);
+              this.empty.textContent = status === 'unavailable'
+                ? 'Leaderboard unavailable. Close and reopen to retry.'
+                : 'No leaderboard scores yet.';
+              this.empty.hidden = models.length > 0;
+              this.table.hidden = models.length === 0;""")
+          replace(f, '  public show(entries?: readonly LeaderboardDisplayEntry[]): void {', '  public show(entries?: readonly LeaderboardDisplayEntry[], status?: LeaderboardStatus): void {')
+          replace(f, '    if (entries) this.render(entries);', '    if (entries) this.render(entries, status);')
+          PY
+          git diff --stat
+          test "$(git diff --name-only | wc -l)" -eq 4
+          cp src/network/scoresClient.ts r032-candidate.mts
+          git hash-object src/network/scoresClient.ts
+      - name: Native no-network score proxy contract
+        working-directory: product
+        run: |
+          timeout 45s node --experimental-strip-types --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {setTimeout as delay} from 'node:timers/promises';
+          const rows=[{playerId:'fixture-a',playerName:'A',score:4200,matches:4,wins:3}];
+          const matches=[{duelId:'fixture-duel',playerId:'fixture-b',playerName:'B',score:900,mode:'duel',shipType:'standard',won:true,wavesCompleted:0,ticks:60,createdAt:'2000-01-01T00:00:00Z'}];
+          const origin='http://127.0.0.1:4173';
+          let networkAttempts=0, simulatedGet=0, failures=[];
+          globalThis.fetch=async (url,init)=>{
+            networkAttempts++;
+            assert.equal(String(url),origin+'/v1/scores/leaderboard?limit=7','only the isolated simulated direct fixture is allowed');
+            assert.equal(init?.method??'GET','GET');
+            simulatedGet++;
+            return new Response(JSON.stringify(rows),{status:200,headers:{'Content-Type':'application/json'}});
+          };
+          const makeResponse=(id,data)=>({type:'scores.response',protocolVersion:'peer-v1',messageId:id,sentAtMs:Date.now(),payload:{data}});
+          async function exercise(label, path){
+            const {ScoresClient}=await import(path);
+            const c=new ScoresClient(origin);const wire=[];const startNet=networkAttempts;
+            c.setProxy({baseUrl:origin,sendControl:m=>{
+              assert.equal(m.type,'scores.request');
+              assert.equal(m.protocolVersion,'peer-v1');
+              assert.match(m.messageId,/^v1_req_/);
+              assert.ok(Number.isFinite(m.sentAtMs));
+              assert.ok(['leaderboard','recentMatches'].includes(m.payload.action),'forbid any write action');
+              wire.push(m);
+            }});
+            let leaderDone=false, matchesDone=false;
+            const a=c.leaderboard(3).then(v=>{leaderDone=true;return v;});
+            const b=c.recentMatches(2).then(v=>{matchesDone=true;return v;});
+            assert.equal(wire.length,2);
+            assert.notEqual(wire[0].messageId,wire[1].messageId);
+            assert.deepEqual(wire[0].payload,{action:'leaderboard',limit:3});
+            assert.deepEqual(wire[1].payload,{action:'recentMatches',limit:2});
+            const idA=wire[0].messageId,idB=wire[1].messageId;
+            c.onScoresResponse(makeResponse('v1_req_wrong',rows));
+            c.onScoresResponse({...makeResponse(idA,rows),type:'not.scores.response'});
+            c.onScoresResponse({...makeResponse(idB,matches),payload:null});
+            await delay(25);
+            assert.equal(leaderDone,false);
+            assert.equal(matchesDone,false);
+            c.onScoresResponse(makeResponse(idB,matches));
+            assert.deepEqual(await b,matches);
+            assert.equal(leaderDone,false);
+            c.onScoresResponse(makeResponse(idA,rows));
+            assert.deepEqual(await a,rows);
+            c.onScoresResponse(makeResponse(idB,[{}]));
+            c.onScoresResponse(makeResponse(idA,[{}]));
+            const empty=c.leaderboard(3);
+            const idEmpty=wire.at(-1).messageId;
+            c.onScoresResponse(makeResponse(idEmpty,[]));
+            const emptyValue=await empty;
+            assert.deepEqual(emptyValue,[]);
+            let timeoutDone=false;
+            const started=Date.now();
+            const timed=c.leaderboard(5).then(v=>{timeoutDone=true;return v;});
+            const idTimed=wire.at(-1).messageId;
+            c.onScoresResponse(makeResponse('v1_req_wrong_timeout',rows));
+            await delay(25);assert.equal(timeoutDone,false);
+            const timeoutValue=await timed;
+            const timeoutMs=Date.now()-started;
+            assert.deepEqual(timeoutValue,[]);
+            assert.ok(timeoutMs>=4900&&timeoutMs<9000,'native 5s timeout');
+            const fresh=c.leaderboard(5);
+            const idFresh=wire.at(-1).messageId;
+            assert.notEqual(idTimed,idFresh);
+            let freshDone=false;fresh.then(()=>{freshDone=true;});
+            c.onScoresResponse(makeResponse(idTimed,[{}]));
+            await delay(25); assert.equal(freshDone,false);
+            c.onScoresResponse(makeResponse(idFresh,rows));
+            assert.deepEqual(await fresh,rows);
+            assert.equal(networkAttempts,startNet,'proxy requests must not use HTTP fallback');
+            console.log('S2_PROXY_RECEIPT',JSON.stringify({label,uniqueIds:new Set(wire.map(m=>m.messageId)).size,requests:wire.length,wrongIdTypePayloadIgnored:true,outOfOrderCorrelated:true,dupLateIgnored:true,emptyArray:true,timeoutArray:true,timeoutMs,timeoutIndistinguishableFromEmpty:JSON.stringify(timeoutValue)===JSON.stringify(emptyValue),httpAttempts:networkAttempts-startNet}));
+            const bad=c.leaderboard(3);
+            c.onScoresResponse(makeResponse(wire.at(-1).messageId,{bogus:'not-an-array'}));
+            const badValue=await bad;
+            const badShape=Array.isArray(badValue);
+            if(!badShape)failures.push(label+': malformed object returned as typed array');
+            const badRow=c.leaderboard(3);
+            c.onScoresResponse(makeResponse(wire.at(-1).messageId,[{playerName:'INVALID'}]));
+            const malformedRow=await badRow;
+            const rejectsInvalidRows=Array.isArray(malformedRow)&&malformedRow.length===0;
+            if(!rejectsInvalidRows)failures.push(label+': invalid row accepted as typed LeaderboardEntry');
+            console.log('S2_SCHEMA_RECEIPT',JSON.stringify({label,badObjectArray:badShape,invalidRowRejected:rejectsInvalidRows,malformedObjectType:typeof badValue,invalidRowCount:Array.isArray(malformedRow)?malformedRow.length:null}));
+            if(label==='candidate73'){
+              const before=wire.length, beforeGet=simulatedGet;
+              const direct=await c.menuLeaderboard(7);
+              assert.deepEqual(direct,{status:'ready',entries:rows});
+              assert.equal(wire.length,before);
+              assert.equal(simulatedGet,beforeGet+1);
+              console.log('S2_CANDIDATE_MENU_RECEIPT',JSON.stringify({explicitDirectFixture:true,proxyAttached:true,noNewPeerRequest:true,ready:true}));
+            }else assert.equal(c.menuLeaderboard,undefined);
+            assert.equal(wire.every(m=>['leaderboard','recentMatches'].includes(m.payload.action)),true);
+          }
+          for (const [label,path] of [['published','./r032-baseline.mts'],['candidate73','./r032-candidate.mts']]){
+            try {await exercise(label,path);}catch(e){failures.push(label+': '+e.stack);}
+          }
+          console.log('S2_FINAL_RECEIPT',JSON.stringify({fixture:'in-memory synthetic read-only response frames; no live peer/backend/RTC or score writes',node:process.version,networkAttempts,simulatedGet,failures,result:failures.length?'FAIL_SCHEMA_OR_CONTRACT':'PASS'}));
+          assert.equal(networkAttempts,simulatedGet,'no unapproved HTTP attempt');
+          assert.equal(simulatedGet,1,'only candidate explicit menu fixture called fetch stub');
+          assert.equal(failures.length,0,'typed contract failures: '+failures.join('; '));
+          JS

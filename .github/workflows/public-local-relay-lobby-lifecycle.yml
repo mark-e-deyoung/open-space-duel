@@ -1,0 +1,288 @@
+name: Public local-relay lobby lifecycle probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-local-relay-lobby-lifecycle.yml']
+permissions:
+  contents: read
+jobs:
+  discovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Standard runner native control and local-relay lobby lifecycle
+        working-directory: product
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d /tmp/lobby-probe.XXXXXX)"
+          name="generic-lobby-relay"
+          vol="generic-lobby-relay-data"
+          image="scsibug/nostr-rs-relay@sha256:03f54bfbffff80a50db62c9287913bd25a2dec08033b56d2122bc2550363d5c5"
+          cleanup() {
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          test "$(git rev-parse HEAD)" = "060c4af0ab07aac95db37b228d2cfbefc5fdb638"
+          test "$(git hash-object src/game/net/lobby.ts)" = "854670559b70350e3c5f7326a8f8010507c400b9"
+          test "$(git hash-object src/network/remoteDuelHost.ts)" = "e49bf538685bc571d6d8b8f155cab2e065f41ad2"
+          echo "LOBBY_STAGE exact source hashes verified"
+          docker pull "$image"
+          docker volume create "$vol" >/dev/null
+          cat >"$work/config.toml" <<'TOML'
+          [info]
+          name = "Disposable discovery fixture"
+          relay_url = "ws://127.0.0.1:18080/"
+          [network]
+          address = "0.0.0.0"
+          port = 8080
+          TOML
+          docker run -d --name "$name" --publish 127.0.0.1:18080:8080 \
+            --mount "type=bind,source=$work/config.toml,target=/usr/src/app/config.toml,readonly" \
+            --mount "type=volume,source=$vol,target=/usr/src/app/db" "$image" >/dev/null
+          test "$(docker port "$name" 8080/tcp)" = "127.0.0.1:18080"
+          ready=no
+          for i in $(seq 1 30); do
+            if curl --noproxy '*' -fsS --max-time 1 -H 'Accept: application/nostr+json' http://127.0.0.1:18080/ >/dev/null; then ready=yes; break; fi
+            sleep 1
+          done
+          test "$ready" = yes
+          echo "LOBBY_STAGE pinned relay loopback ready"
+          cat > probe-entry.ts <<'TS'
+          import { LobbyManager } from './src/game/net/lobby';
+          let games: any[] = [];
+          const manager = new LobbyManager(value => { games = value; }, {
+            relayUrls: ['ws://127.0.0.1:18080/'], turnUrls: [],
+          });
+          Object.assign(window, {
+            probe: {
+              start: (roomId = 'fixture-room-r034') => manager.startHosting(roomId, 'nostr', 'standard', 'Fixture Pilot'),
+              stop: () => manager.stopHosting(),
+              close: () => manager.close(),
+              games: () => games,
+            },
+          });
+          TS
+          ./node_modules/.bin/esbuild probe-entry.ts --bundle --platform=browser --format=iife --outfile=probe-bundle.js
+          cat > probe-driver.cjs <<'JS'
+          const {chromium,firefox}=require('@playwright/test');
+          const fs=require('node:fs'), http=require('node:http'), assert=require('node:assert/strict');
+          const origin='http://127.0.0.1:4173', relay='ws://127.0.0.1:18080/';
+          const browsers=[],pages=[], r={scope:'exact v0.4.1 LobbyManager + parser; separate native browser engines; ordinary native standard runner, local relay: browser HTTP/WS allowlist, host-only ICE',stages:[],allowedWs:0,blockedWs:0,blockedHttp:0,pageErrors:0};
+          let current='setup';
+          const stage=x=>{current=x;r.stages.push(x);console.log('DIAG_STAGE '+x)};
+          const web=http.createServer((req,res)=>{
+            if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><script src="/probe-bundle.js"></script>');}
+            else if(req.url==='/control'){res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><title>Local RTC control</title>');}
+            else if(req.url==='/probe-bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'}).end(fs.readFileSync('probe-bundle.js'));}
+            else{res.writeHead(404).end();}
+          });
+          const listen=(server,port)=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve)});
+          const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+          async function context(engine,path='/'){
+            const browser=await engine.launch({timeout:20000});browsers.push(browser);
+            const c=await browser.newContext({serviceWorkers:'block'});
+            await c.route('**/*',route=>{
+              const req=route.request();
+              if(new URL(req.url()).origin!==origin||!['GET','HEAD'].includes(req.method())){r.blockedHttp++;return route.abort();}
+              return route.continue();
+            });
+            await c.routeWebSocket('**/*',ws=>{
+              if(ws.url()===relay){r.allowedWs++;ws.connectToServer();}
+              else{r.blockedWs++;ws.close();}
+            });
+            await c.addInitScript(()=>{
+              const Native=window.RTCPeerConnection, NativeWS=window.WebSocket;
+              const tally={ws:{open:0,error:0,close:0,out:{REQ:0,EVENT:0,CLOSE:0,other:0},in:{EVENT:0,EOSE:0,okTrue:0,okFalse:0,NOTICE:0,CLOSED:0,other:0},outRoot:0,outDirected:0,rxOwn:0,rxPeer:0,rxUnknown:0},rtc:{created:0,candidates:{host:0,srflx:0,relay:0,prflx:0,other:0,end:0},states:{},dataChannelsCreated:0,dataChannelsOpened:0}};
+              const pcs=[];
+              let rootTopic, ownPub;
+              const bump=(o,k)=>{o[k]=(o[k]||0)+1};
+              const readFrame=(data,direction)=>{
+                if(typeof data!=='string'){tally.ws[direction].other++;return;}
+                try{
+                  const f=JSON.parse(data);
+                  if(direction==='out'){
+                    if(f[0]==='REQ'){tally.ws.out.REQ++;if(rootTopic===undefined)rootTopic=f[2]?.['#x']?.[0];}
+                    else if(f[0]==='EVENT'){
+                      tally.ws.out.EVENT++;
+                      if(!ownPub)ownPub=f[1]?.pubkey;
+                      const topic=f[1]?.tags?.find(t=>t[0]==='x')?.[1];
+                      if(topic&&topic===rootTopic)tally.ws.outRoot++;else tally.ws.outDirected++;
+                    }else if(f[0]==='CLOSE')tally.ws.out.CLOSE++;else tally.ws.out.other++;
+                  }else{
+                    if(f[0]==='EVENT'){tally.ws.in.EVENT++;if(!ownPub||!f[2]?.pubkey)tally.ws.rxUnknown++;else if(f[2].pubkey===ownPub)tally.ws.rxOwn++;else tally.ws.rxPeer++;}
+                    else if(f[0]==='OK')tally.ws.in[f[2]===true?'okTrue':'okFalse']++;
+                    else if(['EOSE','NOTICE','CLOSED'].includes(f[0]))tally.ws.in[f[0]]++;
+                    else tally.ws.in.other++;
+                  }
+                }catch{tally.ws[direction].other++;}
+              };
+              window.WebSocket=class extends NativeWS{
+                constructor(...args){super(...args);this.addEventListener('open',()=>tally.ws.open++);this.addEventListener('error',()=>tally.ws.error++);this.addEventListener('close',()=>tally.ws.close++);this.addEventListener('message',e=>readFrame(e.data,'in'));}
+                send(data){readFrame(data,'out');return super.send(data);}
+              };
+              const trackChannel=d=>{tally.rtc.dataChannelsCreated++;if(d.readyState==='open')tally.rtc.dataChannelsOpened++;else d.addEventListener('open',()=>tally.rtc.dataChannelsOpened++,{once:true});};
+              window.RTCPeerConnection=class extends Native{
+                constructor(config){
+                  super({...config,iceServers:[]});pcs.push(this);tally.rtc.created++;
+                  bump(tally.rtc.states,this.connectionState);
+                  this.addEventListener('connectionstatechange',()=>bump(tally.rtc.states,this.connectionState));
+                  this.addEventListener('icecandidate',e=>{if(!e.candidate)tally.rtc.candidates.end++;else{const k=e.candidate.type;if(['host','srflx','relay','prflx'].includes(k))tally.rtc.candidates[k]++;else tally.rtc.candidates.other++;}});
+                  this.addEventListener('datachannel',e=>trackChannel(e.channel));
+                }
+                setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+                createDataChannel(...args){const d=super.createDataChannel(...args);trackChannel(d);return d;}
+              };
+              window.__probeTelemetry=()=>{
+                const copy=JSON.parse(JSON.stringify(tally));
+                for(const p of pcs){copy.rtc.finalStates??={};bump(copy.rtc.finalStates,p.connectionState);}
+                copy.rtc.nonEmptyIceServers=pcs.filter(p=>p.getConfiguration().iceServers.length!==0).length;
+                return copy;
+              };
+            });
+            const p=await c.newPage();pages.push(p);
+            p.on('pageerror',()=>r.pageErrors++);
+            await p.goto(origin+path,{waitUntil:'domcontentloaded'});
+            if(path==='/')await p.waitForFunction(()=>window.probe!==undefined,{},{timeout:10000});
+            return p;
+          }
+          async function collect(p){
+            try{return await p.evaluate(()=>window.__probeTelemetry());}catch{return {unavailable:true};}
+          }
+          async function closeAll(){
+            await Promise.all(browsers.map(b=>b.close()));
+            browsers.length=0;pages.length=0;
+          }
+          async function manualRtcControl(){
+            const receipt={result:'FAIL'};
+            try{
+              stage('native host-candidate manual RTC control');
+              const h=await context(chromium,'/control'),g=await context(firefox,'/control');
+              receipt.chromium=browsers[0].version();receipt.firefox=browsers[1].version();
+              const offer=await h.evaluate(async()=>{
+                const pc=new RTCPeerConnection({iceServers:[]});window.__controlPc=pc;
+                const dc=pc.createDataChannel('isolated-control');window.__controlDc=dc;
+                dc.addEventListener('message',e=>{window.__controlAck=e.data==='isolated-control-ack';});
+                await pc.setLocalDescription(await pc.createOffer());
+                await new Promise((resolve,reject)=>{
+                  if(pc.iceGatheringState==='complete'){resolve();return;}
+                  const timer=setTimeout(()=>reject(Error('offer ICE timeout')),10000);
+                  pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();}});
+                });
+                return pc.localDescription.toJSON();
+              });
+              stage('control receives native offer and creates answer');
+              const answer=await g.evaluate(async desc=>{
+                const pc=new RTCPeerConnection({iceServers:[]});window.__controlPc=pc;
+                pc.addEventListener('datachannel',e=>{
+                  window.__controlDc=e.channel;
+                  e.channel.addEventListener('message',msg=>{
+                    if(msg.data==='isolated-control-probe')e.channel.send('isolated-control-ack');
+                  });
+                });
+                await pc.setRemoteDescription(desc);
+                await pc.setLocalDescription(await pc.createAnswer());
+                await new Promise((resolve,reject)=>{
+                  if(pc.iceGatheringState==='complete'){resolve();return;}
+                  const timer=setTimeout(()=>reject(Error('answer ICE timeout')),10000);
+                  pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();}});
+                });
+                return pc.localDescription.toJSON();
+              },offer);
+              await h.evaluate(async desc=>window.__controlPc.setRemoteDescription(desc),answer);
+              stage('control waits for both real data channels');
+              await Promise.all([h,g].map(p=>p.waitForFunction(()=>window.__controlPc.connectionState==='connected'&&window.__controlDc?.readyState==='open',{},{timeout:20000})));
+              await h.evaluate(()=>window.__controlDc.send('isolated-control-probe'));
+              await h.waitForFunction(()=>window.__controlAck===true,{},{timeout:5000});
+              receipt.hostCandidateControl='PASS';
+              receipt.result='PASS';
+            }catch(e){receipt.failureClass=e.name||'Error';receipt.failureStage=current;}
+            finally{
+              receipt.clients=await Promise.all(pages.map(collect));
+              if(receipt.result==='PASS'&&!receipt.clients.every(c=>c.rtc?.candidates?.host>0&&c.rtc?.dataChannelsOpened>0&&c.rtc?.nonEmptyIceServers===0)){
+                receipt.result='FAIL';receipt.failureStage='host candidate evidence incomplete';
+              }
+              for(const p of pages)try{await p.evaluate(()=>window.__controlPc?.close());}catch{}
+              await closeAll();
+            }
+            return receipt;
+          }
+          (async()=>{
+            try{
+              await listen(web,4173);
+              r.control=await manualRtcControl();
+              console.log('TOPOLOGY_CONTROL_RECEIPT '+JSON.stringify(r.control));
+              stage('positive control gate');
+              if(r.control.result!=='PASS'){r.product='NOT_RUN';throw Error('control failed');}
+              stage('separate browser engines start unchanged LobbyManager');
+              const host=await context(chromium), guest=await context(firefox);
+              r.chromium=browsers[0].version();r.firefox=browsers[1].version();
+              r.initialEmpty=(await host.evaluate(()=>window.probe.games().length)===0&&await guest.evaluate(()=>window.probe.games().length)===0);
+              assert.equal(r.initialEmpty,true);
+              await host.evaluate(()=>window.probe.start());
+              stage('await actual fresh lobby advertisement');
+              await guest.waitForFunction(()=>window.probe.games().some(g=>g.duelId==='fixture-room-r034'),{},{timeout:60000});
+              const fresh=await guest.evaluate(()=>window.probe.games());
+              assert.equal(fresh.length,1);
+              const g=fresh[0];
+              for(const [k,v] of Object.entries({duelId:'fixture-room-r034',title:'Fixture Pilot',hostName:'Fixture Pilot',source:'p2p',strategy:'nostr',state:'waiting',shipClass:'standard'}))assert.equal(g[k],v,k);
+              assert.ok(Date.now()-g.lastSeen<12000);
+              r.freshAdvertisement='PASS';stage('exact expected advertisement fields');
+              stage('observe genuine heartbeat refresh');
+              await guest.waitForFunction(prev=>window.probe.games().some(g=>g.duelId==='fixture-room-r034'&&g.lastSeen>prev),g.lastSeen,{timeout:13000});
+              r.heartbeat='PASS';
+              await host.evaluate(()=>window.probe.stop());
+              stage('host stops broadcasting; both clients remain connected');
+              const lastSeen=await guest.evaluate(()=>window.probe.games()[0].lastSeen);
+              const connected=async p=>{const t=await p.evaluate(()=>window.__probeTelemetry());return (t.rtc.finalStates?.connected||0)>0&&t.rtc.nonEmptyIceServers===0;};
+              assert.deepEqual(await Promise.all([host,guest].map(connected)),[true,true]);
+              await guest.waitForFunction(()=>window.probe.games().length===0,{},{timeout:24000});
+              r.expiryMs=Date.now()-lastSeen;assert.ok(r.expiryMs>=12000&&r.expiryMs<24000);
+              assert.deepEqual(await Promise.all([host,guest].map(connected)),[true,true]);
+              r.expiry='PASS';stage('stale advertisement removed without peer disconnect');
+              stage('same live peers publish and discover replacement advertisement');
+              await host.evaluate(()=>window.probe.start('fixture-room-r034-b'));
+              await guest.waitForFunction(()=>window.probe.games().length===1&&window.probe.games()[0].duelId==='fixture-room-r034-b',{},{timeout:13000});
+              r.readvertisement='PASS';
+              await host.evaluate(()=>window.probe.stop());
+              await Promise.all([host,guest].map(p=>p.evaluate(()=>window.probe.close())));
+              stage('manager shutdown closes native peers');
+              const allClosed=async p=>{const t=await p.evaluate(()=>window.__probeTelemetry());return (t.rtc.finalStates?.connected||0)===0&&t.rtc.nonEmptyIceServers===0;};
+              const until=Date.now()+10000;
+              while(Date.now()<until&&!(await allClosed(host)&&await allClosed(guest)))await delay(200);
+              assert.deepEqual(await Promise.all([host,guest].map(allClosed)),[true,true]);
+              r.shutdown='PASS';
+              assert.ok(r.allowedWs>=2);
+              assert.equal(r.blockedWs,0);assert.equal(r.blockedHttp,0);assert.equal(r.pageErrors,0);
+              r.product='PASS';r.result='PASS';
+            }catch(e){if(!r.product)r.product='FAIL';r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
+            finally{
+              r.clients=await Promise.all(pages.map(collect));
+              for(const p of pages)try{await p.evaluate(()=>window.probe.close());}catch{}
+              await closeAll();
+              web.close();
+              console.log('TOPOLOGY_LOBBY_RECEIPT '+JSON.stringify(r));
+            }
+          })();
+          JS
+          # Standard hosted topology, proven for same-host RTC by prior published manual link qualification.
+          # Browser routes allow only loopback GET and disposable relay WS; no STUN/TURN.
+          timeout 230s node probe-driver.cjs
+          echo "LOBBY_STAGE fixture process completed"

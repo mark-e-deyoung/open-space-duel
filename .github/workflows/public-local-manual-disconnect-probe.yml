@@ -1,4 +1,4 @@
-name: Public local manual duel recovery diagnostic
+name: Public local manual duel repeat-play probe
 on:
   pull_request:
     branches: [release-control]
@@ -30,7 +30,7 @@ jobs:
           node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
           npm run build
           npx --no-install playwright install --with-deps chromium firefox
-      - name: Actual loopback-only browser duel + disconnect recovery
+      - name: Actual loopback-only repeat play after disconnect
         working-directory: product
         run: |
           set -euo pipefail
@@ -40,13 +40,13 @@ jobs:
           trap 'kill "$preview" 2>/dev/null || true' EXIT
           for i in {1..30}; do curl --silent --fail http://127.0.0.1:4173/open-space-duel/version.json >/tmp/probe-version.json && break; sleep 1; done
           node -e "if(require('/tmp/probe-version.json').version !== '0.4.1') process.exit(1)"
-          timeout 220s node <<'JS'
+          timeout 360s node <<'JS'
           const { chromium, firefox, expect } = require('@playwright/test');
           const { focusGameplay } = require('./probe-gameplay-focus.cjs');
           const assert = require('node:assert/strict');
           const origin='http://127.0.0.1:4173', base=origin+'/open-space-duel/';
           const browsers=[], contexts=[], pages=[];
-          const r={assertions:{},peerCounts:{},scope:'exact published v0.4.1 source, loopback-only local manual invitation, host-candidate RTC', stages:[], blockedWrites:0, blockedHttp:0, blockedWs:0, pageErrors:0};
+          const r={assertions:{},peerCounts:{},scope:'exact published v0.4.1 source, loopback-only two consecutive manual duels without host reload, host-candidate RTC', stages:[], blockedWrites:0, blockedHttp:0, blockedWs:0, pageErrors:0};
           let current='setup';
           const stage=s=>{current=s;r.stages.push(s);console.log('STAGE',s);};
           async function context(engine) {
@@ -72,65 +72,89 @@ jobs:
                 setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
               };
             });
+            return openPage(c);
+          }
+          async function openPage(c){
             const p=await c.newPage();pages.push(p);p.setDefaultTimeout(15000);p.setDefaultNavigationTimeout(20000);
             p.on('pageerror',()=>r.pageErrors++);
             return p;
           }
           async function connected(p){return p.evaluate(()=>[...window.__localProbeGame].filter(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0).length===1);}
           async function peerCounts(p){return p.evaluate(()=>{const all=window.__localProbePc,game=[...window.__localProbeGame],background=all.filter(pc=>!window.__localProbeGame.has(pc));const count=pcs=>({total:pcs.length,states:pcs.reduce((out,pc)=>{out[pc.connectionState]=(out[pc.connectionState]||0)+1;return out;},{})});return {all:count(all),game:count(game),background:count(background),allClosed:all.every(pc=>pc.connectionState==='closed')};});}
-          async function diagnostic(label,fn){stage(label);try{await fn();r.assertions[label]='PASS';}catch(e){r.assertions[label]='FAIL:'+(e.name||'Error');}console.log('ASSERTION',label,r.assertions[label]);}
+          async function diagnostic(label,fn){stage(label);try{await fn();r.assertions[label]='PASS';}catch(e){r.assertions[label]='FAIL:'+(e.name||'Error');}console.log('ASSERTION',label,r.assertions[label]);if(r.assertions[label]!=='PASS')throw Error('assertion failed');}
+          async function gameState(p,expectedTotal,expectedConnected,expectedClosed){
+            return p.evaluate(({total,connected,closed})=>{
+              const pcs=[...window.__localProbeGame];
+              return pcs.length===total&&pcs.filter(pc=>pc.connectionState==='connected'&&pc.getConfiguration().iceServers.length===0).length===connected&&pcs.filter(pc=>pc.connectionState==='closed').length===closed;
+            },{total:expectedTotal,connected:expectedConnected,closed:expectedClosed});
+          }
+          async function hostOffer(host,n){
+            stage('duel '+n+' host normal menu route');
+            await expect(host.getByTestId('main-menu')).toBeVisible();
+            await host.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+            await host.getByTestId('flight-model-select').selectOption('arcade');
+            await host.getByTestId('open-host-card-btn').click();
+            await host.getByTestId('host-manual-btn').click();
+            stage('duel '+n+' fresh offer');
+            const box=host.getByTestId('invite-link-input');
+            await expect.poll(()=>box.inputValue(),{timeout:45000}).toContain('#invite=');
+            const invite=await box.inputValue(); assert.equal(new URL(invite).origin,origin);return invite;
+          }
+          async function joinGuest(host,guest,n,invite){
+            stage('duel '+n+' fresh answer');
+            await guest.goto(invite,{waitUntil:'domcontentloaded'});
+            const box=guest.getByTestId('response-link-output');
+            await expect.poll(()=>box.inputValue(),{timeout:45000}).toContain('#response=');
+            const response=await box.inputValue(); assert.equal(new URL(response).origin,origin);
+            await host.getByTestId('response-input').fill(response);
+            await host.getByTestId('connect-btn').click();
+            await diagnostic('duel '+n+' unique connected game peers',()=>Promise.all([
+              expect.poll(()=>gameState(host,n,1,n-1),{timeout:35000}).toBe(true),
+              expect.poll(()=>gameState(guest,1,1,0),{timeout:35000}).toBe(true)
+            ]));
+            r.peerCounts['duel'+n+'Connected']={host:await peerCounts(host),guest:await peerCounts(guest)};
+            for(const [role,p,key,label] of n===1?[['host',host,'ArrowLeft','TURN LEFT'],['guest',guest,'ArrowRight','TURN RIGHT']]:[['host',host,'ArrowRight','TURN RIGHT'],['guest',guest,'ArrowLeft','TURN LEFT']]){
+              await diagnostic('duel '+n+' '+role+' real game and steering',async()=>{
+                await expect(p.getByTestId('hud')).toBeVisible(); await expect(p.getByTestId('p1-stats')).toHaveCount(1); await expect(p.getByTestId('p2-stats')).toHaveCount(1);
+                await focusGameplay(p);await p.keyboard.down(key);
+                try{await expect(p.getByTestId('propulsion-state')).toContainText(label);}finally{await p.keyboard.up(key);}
+              });
+            }
+            return response;
+          }
+          async function disconnectAndRecover(host,guest,n){
+            stage('duel '+n+' guest browser page disconnect');
+            await guest.close();
+            const overlay=host.getByTestId('disconnect-overlay');
+            await diagnostic('duel '+n+' host observes connection lost',async()=>{await expect(overlay).toBeVisible({timeout:45000});await expect(overlay).toContainText('CONNECTION LOST');});
+            await diagnostic('duel '+n+' return button click',()=>host.getByTestId('return-menu-btn').click());
+            await diagnostic('duel '+n+' main menu visible',()=>expect(host.getByTestId('main-menu')).toBeVisible());
+            await diagnostic('duel '+n+' disconnect overlay hidden',()=>expect(overlay).toBeHidden());
+            await diagnostic('duel '+n+' game HUD hidden',()=>expect(host.getByTestId('hud')).toBeHidden());
+            await diagnostic('duel '+n+' owned game peers closed',()=>expect.poll(()=>gameState(host,n,0,n)).toBe(true));
+            r.peerCounts['duel'+n+'AfterReturn']=await peerCounts(host);
+          }
           (async()=>{
             try{
               stage('launch independent Chromium host and Firefox guest');
               const host=await context(chromium),guest=await context(firefox);
               r.chromium=browsers[0].version();r.firefox=browsers[1].version();
-              stage('local host opens private match');
               await host.goto(base,{waitUntil:'domcontentloaded'});
-              await expect(host.getByTestId('main-menu')).toBeVisible();
-              await host.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
-              await host.getByTestId('flight-model-select').selectOption('arcade');
-              await host.getByTestId('open-host-card-btn').click();
-              await host.getByTestId('host-manual-btn').click();
-              stage('fresh local offer');
-              const inviteBox=host.getByTestId('invite-link-input');
-              await expect.poll(()=>inviteBox.inputValue(),{timeout:45000}).toContain('#invite=');
-              const invite=await inviteBox.inputValue(); assert.equal(new URL(invite).origin,origin);
-              stage('fresh local answer');
-              await guest.goto(invite,{waitUntil:'domcontentloaded'});
-              const responseBox=guest.getByTestId('response-link-output');
-              await expect.poll(()=>responseBox.inputValue(),{timeout:45000}).toContain('#response=');
-              const response=await responseBox.inputValue(); assert.equal(new URL(response).origin,origin);
-              await host.getByTestId('response-input').fill(response);
-              await host.getByTestId('connect-btn').click();
-              stage('actual connected peer transport');
-              await Promise.all([host,guest].map(p=>expect.poll(()=>connected(p),{timeout:35000}).toBe(true)));
-              r.peerCounts.beforeDisconnect={host:await peerCounts(host),guest:await peerCounts(guest)};
-              stage('both real game surfaces and steering');
-              for(const [role,p,key,label] of [['host',host,'ArrowLeft','TURN LEFT'],['guest',guest,'ArrowRight','TURN RIGHT']]){
-                await expect(p.getByTestId('hud')).toBeVisible(); await expect(p.getByTestId('p1-stats')).toHaveCount(1); await expect(p.getByTestId('p2-stats')).toHaveCount(1);
-                await focusGameplay(p);await p.keyboard.down(key);
-                try{await expect(p.getByTestId('propulsion-state')).toContainText(label);}finally{await p.keyboard.up(key);}
-                stage(role+' steering witnessed');
-              }
-              stage('guest context disconnect');
-              await contexts[1].close();
-              stage('host observes connection lost');
-              const overlay=host.getByTestId('disconnect-overlay');
-              await expect(overlay).toBeVisible({timeout:45000});
-              await expect(overlay).toContainText('CONNECTION LOST');
-              r.peerCounts.afterDisconnect=await peerCounts(host);
-              await diagnostic('return button click',()=>host.getByTestId('return-menu-btn').click());
-              await diagnostic('main menu visible',()=>expect(host.getByTestId('main-menu')).toBeVisible());
-              await diagnostic('disconnect overlay hidden',()=>expect(overlay).toBeHidden());
-              await diagnostic('game HUD hidden',()=>expect(host.getByTestId('hud')).toBeHidden());
-              await diagnostic('owned game peer closed',()=>expect.poll(()=>host.evaluate(()=>window.__localProbeGame.size===1&&[...window.__localProbeGame].every(pc=>pc.connectionState==='closed'))).toBe(true));
-              r.peerCounts.afterReturn=await peerCounts(host);
+              const firstOffer=await hostOffer(host,1);
+              const firstAnswer=await joinGuest(host,guest,1,firstOffer);
+              await disconnectAndRecover(host,guest,1);
+              stage('second guest page same browser context and host page');
+              const guestAgain=await openPage(contexts[1]);
+              const secondOffer=await hostOffer(host,2);
+              await diagnostic('fresh second offer distinct',()=>assert.notEqual(secondOffer,firstOffer));
+              const secondAnswer=await joinGuest(host,guestAgain,2,secondOffer);
+              await diagnostic('fresh second answer distinct',()=>assert.notEqual(secondAnswer,firstAnswer));
+              await disconnectAndRecover(host,guestAgain,2);
               await diagnostic('no page errors',()=>assert.equal(r.pageErrors,0));
-              r.result=Object.values(r.assertions).every(v=>v==='PASS')?'PASS':'FAIL';
-              if(r.result==='FAIL'){r.failureStages=Object.keys(r.assertions).filter(k=>r.assertions[k]!=='PASS');process.exitCode=1;}
+              r.result='PASS';
             }catch(e){r.result='FAIL';r.failureClass=e.name||'Error';r.failureStage=current;process.exitCode=1;}
             finally {
-              console.log('LOCAL_RECOVERY_RECEIPT '+JSON.stringify(r));
+              console.log('LOCAL_REPEAT_RECEIPT '+JSON.stringify(r));
               await Promise.all(browsers.map(b=>b.close()));
             }
           })();

@@ -1,0 +1,78 @@
+name: Public cross-browser RTC probe
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-rtc-cross-browser-probe.yml']
+permissions:
+  contents: read
+jobs:
+  rtc:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 0d849e98944b3a2a8f77c09a4225d92ddbf42d68
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1') process.exit(1)"
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Same-host synthetic WebRTC data channel
+        run: |
+          timeout 90s node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { chromium, firefox } from '@playwright/test';
+          const browsers = [], pages = [];
+          const receipt = {scope:'synthetic same-host host-candidate RTC only', stages:[]};
+          const stage = name => { receipt.stages.push(name); console.log('STAGE', name); };
+          try {
+            for (const [kind, engine] of [['chromium',chromium],['firefox',firefox]]) {
+              stage('launch '+kind);
+              const browser=await engine.launch(); browsers.push(browser);
+              const page=await browser.newPage(); pages.push(page);
+              await page.goto('about:blank');
+              await page.evaluate(() => {
+                const pc=new RTCPeerConnection({iceServers:[]});
+                window.r={pc, events:[], messages:[], channel:null};
+                pc.oniceconnectionstatechange=()=>r.events.push('ice:'+pc.iceConnectionState);
+                pc.onconnectionstatechange=()=>r.events.push('conn:'+pc.connectionState);
+                pc.onicegatheringstatechange=()=>r.events.push('gather:'+pc.iceGatheringState);
+                window.bindChannel=c=>{r.channel=c;c.onmessage=e=>r.messages.push(e.data);};
+                pc.ondatachannel=e=>window.bindChannel(e.channel);
+              });
+              receipt[kind]=browser.version();
+            }
+            const [a,b]=pages;
+            const gather = async page => {
+              await page.waitForFunction(()=>r.pc.iceGatheringState==='complete',{},{timeout:20000});
+              return page.evaluate(()=>({type:r.pc.localDescription.type,sdp:r.pc.localDescription.sdp}));
+            };
+            stage('offer');
+            await a.evaluate(async()=>{window.bindChannel(r.pc.createDataChannel('fixture'));await r.pc.setLocalDescription(await r.pc.createOffer());});
+            const offer=await gather(a);
+            stage('answer');
+            await b.evaluate(async d=>{await r.pc.setRemoteDescription(d);await r.pc.setLocalDescription(await r.pc.createAnswer());},offer);
+            const answer=await gather(b);
+            await a.evaluate(d=>r.pc.setRemoteDescription(d),answer);
+            stage('open');
+            await Promise.all(pages.map(page=>page.waitForFunction(()=>r.channel?.readyState==='open',{},{timeout:20000})));
+            stage('bidirectional payload');
+            await a.evaluate(()=>r.channel.send('alpha-1'));
+            await b.evaluate(()=>r.channel.send('beta-2'));
+            await Promise.all([a.waitForFunction(()=>r.messages.includes('beta-2'),{},{timeout:5000}),b.waitForFunction(()=>r.messages.includes('alpha-1'),{},{timeout:5000})]);
+            assert.deepEqual(await a.evaluate(()=>r.messages),['beta-2']);
+            assert.deepEqual(await b.evaluate(()=>r.messages),['alpha-1']);
+            receipt.result='PASS';
+          } catch(e) {
+            receipt.result='FAIL'; receipt.error=String(e); process.exitCode=1;
+          } finally {
+            receipt.peerStates=await Promise.all(pages.map(p=>p.evaluate(()=>({events:r.events,ice:r.pc.iceConnectionState,connection:r.pc.connectionState,channel:r.channel?.readyState})).catch(()=>null)));
+            console.log('RTC_RECEIPT '+JSON.stringify(receipt));
+            await Promise.all(browsers.map(b=>b.close()));
+          }
+          JS

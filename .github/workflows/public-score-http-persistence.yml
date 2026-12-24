@@ -1,0 +1,243 @@
+name: Public score HTTP persistence boundary
+on:
+  pull_request:
+    branches: [release-control]
+    paths: ['.github/workflows/public-score-http-persistence.yml']
+permissions:
+  contents: read
+jobs:
+  score-boundary:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 516aba88f734941d832bfe4b527addfed66882a3
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - working-directory: product
+        run: |
+          npm ci --ignore-scripts
+          node -e "if(require('@playwright/test/package.json').version !== '1.59.1' || require('./package.json').version !== '0.4.1') process.exit(1)"
+          npm run build
+          npx --no-install playwright install --with-deps chromium firefox
+      - name: Native terminal score POST and independent leaderboard GET after service restart
+        working-directory: product
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          work="$(mktemp -d /tmp/score-probe.XXXXXX)"
+          trap 'rm -rf "$work"' EXIT
+          export SCORE_DB="$work/scores.sqlite3"
+          cp ../harness/.github/public-tests/gameplay-focus.cjs ./probe-gameplay-focus.cjs
+          git diff --exit-code
+          cat > probe-score-service.py <<'PY'
+          import json, sqlite3, sys, os, urllib.parse
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          db, dist = sys.argv[1:]
+          def connection():
+              cx = sqlite3.connect(db)
+              cx.row_factory = sqlite3.Row
+              return cx
+          with connection() as cx:
+              cx.execute("CREATE TABLE IF NOT EXISTS scores (duelId TEXT,playerId TEXT,playerName TEXT,score INTEGER,mode TEXT,shipType TEXT,won INTEGER,wavesCompleted INTEGER,ticks INTEGER,PRIMARY KEY(duelId,playerId))")
+          class Server(ThreadingHTTPServer):
+              allow_reuse_address = True
+          class Handler(SimpleHTTPRequestHandler):
+              def __init__(self,*args,**kwargs):
+                  super().__init__(*args,directory=dist,**kwargs)
+              def reply(self,status,data):
+                  payload=json.dumps(data).encode()
+                  self.send_response(status)
+                  self.send_header("Content-Type","application/json")
+                  self.send_header("Cache-Control","no-store")
+                  self.send_header("Content-Length",str(len(payload)))
+                  self.end_headers()
+                  self.wfile.write(payload)
+              def translate_path(self,path):
+                  if path.startswith('/open-space-duel/'):
+                      path=path[len('/open-space-duel'):]
+                  return super().translate_path(path)
+              def do_GET(self):
+                  path=urllib.parse.urlparse(self.path)
+                  if path.path=='/health':
+                      return self.reply(200,{"healthy":True,"pid":os.getpid()})
+                  if path.path=='/fixture/state':
+                      with connection() as cx:
+                          rows=[dict(x) for x in cx.execute("SELECT * FROM scores")]
+                      return self.reply(200,rows)
+                  if path.path=='/v1/scores/leaderboard':
+                      if urllib.parse.parse_qs(path.query)!={'limit':['25']}:
+                          return self.reply(400,{"error":"unexpected query"})
+                      with connection() as cx:
+                          rows=[dict(x) for x in cx.execute("SELECT playerId,playerName,SUM(score) score,COUNT(*) matches,SUM(won) wins FROM scores GROUP BY playerId,playerName ORDER BY score DESC,playerId LIMIT 25")]
+                      return self.reply(200,rows)
+                  return super().do_GET()
+              def do_POST(self):
+                  if self.path!='/v1/scores':
+                      return self.reply(405,{"error":"only score submissions admitted"})
+                  try:
+                      n=int(self.headers.get('Content-Length','0'))
+                      assert self.headers.get_content_type()=='application/json' and 0<n<16384
+                      p=json.loads(self.rfile.read(n))
+                      for key in ('duelId','playerId','playerName','mode','shipType'):
+                          assert isinstance(p[key],str) and 0<len(p[key])<=128
+                      for key in ('score','ticks','wavesCompleted'):
+                          assert type(p[key]) is int and abs(p[key])<=10**12
+                      assert p['duelId'].startswith('local_') and p['mode']=='survival' and p['shipType']=='standard'
+                      assert p['ticks']>0 and p['wavesCompleted']>=0 and type(p['won']) is bool
+                      with connection() as cx:
+                          cx.execute("INSERT INTO scores VALUES(?,?,?,?,?,?,?,?,?)",tuple(p[k] for k in ('duelId','playerId','playerName','score','mode','shipType','won','wavesCompleted','ticks')))
+                      self.reply(201,{"accepted":True})
+                  except (ValueError,TypeError,KeyError,AssertionError,sqlite3.IntegrityError):
+                      self.reply(400,{"error":"invalid or duplicate score"})
+          Server(('127.0.0.1',4173),Handler).serve_forever()
+          PY
+          cat > probe-score-persistence.cjs <<'JS'
+          const { chromium, firefox, expect } = require('@playwright/test');
+          const { focusGameplay } = require('./probe-gameplay-focus.cjs');
+          const assert=require('node:assert/strict');
+          const {spawn}=require('node:child_process');
+          const {once}=require('node:events');
+          const {setTimeout:delay}=require('node:timers/promises');
+          const origin='http://127.0.0.1:4173',base=origin+'/open-space-duel/';
+          const r={scope:'public v0.4.1 browser HTTP POST/GET plus disposable independent SQLite fixture restart; NOT Go authority, hosted multiplayer, signing or production',stages:[],lifeProgress:[],scorePostStatuses:[],leaderboardGetStatuses:[],blockedWrites:0,blockedHttp:0,blockedWs:0,pageErrors:0};
+          let service=null,current='setup';const browsers=[];
+          const stage=s=>{current=s;r.stages.push(s);console.log('STAGE',s);};
+          async function get(path){const res=await fetch(origin+path,{signal:AbortSignal.timeout(1000)});assert.equal(res.status,200);return res.json();}
+          async function startService(){
+            service=spawn('python3',['probe-score-service.py',process.env.SCORE_DB,process.cwd()+'/dist'],{stdio:['ignore','inherit','inherit']});
+            for(let i=0;i<60;i++){try{const health=await get('/health');assert.equal(health.pid,service.pid);return health.pid;}catch(e){if(i===59)throw e;await delay(200);}}
+          }
+          async function stopService(){if(!service)return;const s=service;service=null;if(s.exitCode!==null||s.signalCode!==null)return;const exited=once(s,'exit');s.kill('SIGTERM');await exited;}
+          async function context(engine){
+            const b=await engine.launch({timeout:20000});browsers.push(b);
+            const c=await b.newContext({viewport:{width:1120,height:780},serviceWorkers:'block'});
+            await c.route('**/*',async route=>{
+              const req=route.request(),u=new URL(req.url());
+              if(u.origin!==origin){r.blockedHttp++;return route.abort();}
+              if(!['GET','HEAD'].includes(req.method())&&!(req.method()==='POST'&&u.pathname==='/v1/scores')){r.blockedWrites++;return route.abort();}
+              return route.continue();
+            });
+            await c.routeWebSocket('**/*',ws=>{r.blockedWs++;ws.close();});
+            await c.addInitScript(()=>{
+              localStorage.setItem('osd_tutorial_dismissed','true');
+              localStorage.setItem('osd_sound_enabled','false');
+              const Native=window.RTCPeerConnection;
+              if(Native)window.RTCPeerConnection=class extends Native{
+                constructor(config){super({...config,iceServers:[]});}
+                setConfiguration(config){super.setConfiguration({...config,iceServers:[]});}
+              };
+            });
+            const p=await c.newPage();p.setDefaultTimeout(15000);p.setDefaultNavigationTimeout(20000);
+            p.on('pageerror',()=>r.pageErrors++);
+            p.on('dialog',d=>d.type()==='prompt'?d.accept('Fixture Pilot'):d.dismiss());
+            p.on('response',resp=>{
+              const u=new URL(resp.url());
+              if(u.origin!==origin)return;
+              if(u.pathname==='/v1/scores'&&resp.request().method()==='POST')r.scorePostStatuses.push(resp.status());
+              if(u.pathname==='/v1/scores/leaderboard'&&resp.request().method()==='GET')r.leaderboardGetStatuses.push(resp.status());
+            });
+            await p.goto(base,{waitUntil:'domcontentloaded'});
+            await showMenu(p);
+            return p;
+          }
+          async function showMenu(p){await expect(p.getByTestId('main-menu')).toBeVisible();}
+          async function leaderboard(p){
+            await p.getByRole('tab',{name:'ONLINE',exact:true}).click();
+            const [res]=await Promise.all([p.waitForResponse(resp=>resp.url()===origin+'/v1/scores/leaderboard?limit=25'&&resp.request().method()==='GET'),p.getByTestId('leaderboard-btn').click()]);
+            assert.equal(res.status(),200);
+            await expect(p.getByTestId('leaderboard-view')).toBeVisible();
+            return await res.json();
+          }
+          async function localTerminal(p){
+            await p.getByRole('tab',{name:'MATCH RULES',exact:true}).click();
+            await p.getByTestId('preset-select').selectOption('chaos');
+            await p.getByTestId('flight-model-select').selectOption('arcade');
+            await p.getByRole('tab',{name:'PILOT 1',exact:true}).click();
+            await p.getByTestId('ship-card-standard').click();
+            await p.getByTestId('start-local-btn').click();
+            const hud=p.getByTestId('hud'),p1=p.getByTestId('p1-stats'),overlay=p.getByTestId('game-over-overlay');
+            await expect(hud).toBeVisible();await expect(p.getByTestId('main-menu')).toBeHidden();
+            const lives=async()=>((await p1.locator('div').nth(2).textContent()).match(/❤/g)||[]).length;
+            await expect.poll(lives).toBe(3);await focusGameplay(p);
+            const pulse=async(key,ms)=>{await p.keyboard.down(key);try{await p.waitForTimeout(ms);}finally{await p.keyboard.up(key);}};
+            await p.keyboard.down('ArrowRight');try{await expect(p.getByTestId('propulsion-state')).toContainText('TURN RIGHT');}finally{await p.keyboard.up('ArrowRight');}
+            let burst=0;const deadline=Date.now()+150000;
+            while(Date.now()<deadline){
+              const n=await lives();if(n!==r.lifeProgress.at(-1))r.lifeProgress.push(n);
+              if(n===0||await overlay.isVisible())break;
+              await pulse('ArrowUp',1250);
+              if(await overlay.isVisible())break;
+              await pulse(burst%2===0?'ArrowLeft':'ArrowRight',250+(burst%4)*120);
+              if(await overlay.isVisible())break;
+              if(burst%3===0)await pulse('j',350);
+              burst++;
+            }
+            await expect(overlay).toBeVisible({timeout:15000});
+            assert.equal(await lives(),0);
+            await expect(p.getByTestId('game-over-title')).toHaveText('MISSION OVER');
+            await expect(p.getByTestId('restart-btn')).toHaveText('RETURN TO BASE');
+            r.lifeProgress.push(await lives());
+            const final=p.getByTestId('final-scores').locator('p');
+            await expect(final).toHaveCount(1);
+            const name=(await final.locator('span').first().textContent()).trim();
+            const score=Number((await final.locator('span').last().textContent()).replace(/[^0-9-]/g,''));
+            assert.equal((await p1.locator('div').nth(0).textContent()).trim(),name);
+            assert.equal(Number((await p1.locator('div').nth(1).textContent()).replace(/[^0-9-]/g,'')),score);
+            assert(Number.isSafeInteger(score));
+            r.localTerminal='PASS';r.terminal={name,score};
+            await p.getByTestId('restart-btn').click();
+            await showMenu(p);await expect(hud).toBeHidden();await expect(overlay).toBeHidden();
+            r.localReturn='PASS';
+            return {name,score};
+          }
+          
+          (async()=>{
+            try{
+              stage('empty same-origin score fixture');r.pid1=await startService();
+              assert.deepEqual(await get('/fixture/state'),[]);
+              const pilot=await context(chromium);
+              assert.deepEqual(await leaderboard(pilot),[]);
+              await expect(pilot.getByText('No leaderboard scores yet.')).toBeVisible();
+              await pilot.locator('#btn-leaderboard-close').click();await showMenu(pilot);
+              stage('real local Survival terminal and browser POST');
+              const result=await localTerminal(pilot);
+              let persisted;
+              for(let i=0;i<25;i++){persisted=await get('/fixture/state');if(persisted.length)break;await delay(200);}
+              assert.equal(persisted.length,1);const row=persisted[0];
+              assert.equal(row.playerName,result.name);assert.equal(row.score,result.score);assert.equal(row.mode,'survival');assert.equal(row.shipType,'standard');assert.equal(row.won,0);assert(row.ticks>0&&row.duelId.startsWith('local_')&&row.playerId.length>0);
+              await expect.poll(()=>r.scorePostStatuses).toEqual([201]);
+              r.persisted={name:row.playerName,score:row.score,ticks:row.ticks,wavesCompleted:row.wavesCompleted,rows:1};
+              await pilot.context().close();
+              stage('stop process restart same SQLite file before independent browser');
+              await stopService();r.pid2=await startService();assert.notEqual(r.pid1,r.pid2);
+              assert.deepEqual(await get('/fixture/state'),persisted);r.serviceRestart='PASS';
+              stage('independent Firefox public leaderboard reads persisted match');
+              const viewer=await context(firefox);
+              const entries=await leaderboard(viewer);
+              assert.equal(entries.length,1);assert.equal(entries[0].playerId,row.playerId);assert.equal(entries[0].playerName,result.name);assert.equal(entries[0].score,result.score);assert.equal(entries[0].matches,1);assert.equal(entries[0].wins,0);
+              const table=viewer.getByRole('table',{name:'Pilot rankings'});
+              await expect(table).toBeVisible();
+              const rows=viewer.getByTestId('leaderboard-rows').locator('tr');
+              await expect(rows).toHaveCount(1);
+              const cells=await rows.locator('th,td').allTextContents();
+              assert.deepEqual(cells,['1',result.name,result.score.toLocaleString('en-US'),'0-1','0%']);
+              assert.deepEqual(r.leaderboardGetStatuses,[200,200]);assert.deepEqual(await get('/fixture/state'),persisted);assert.equal(r.pageErrors,0);
+              r.leaderboard={rank:1,name:result.name,score:result.score,record:'0-1',winRate:'0%'};r.result='PASS';
+            }catch(e){r.result='FAIL';r.failureStage=current;r.error=String(e.stack||e);process.exitCode=1;}
+            finally{console.log('R036_SCORE_HTTP_PERSISTENCE_RECEIPT '+JSON.stringify(r));await Promise.all(browsers.map(b=>b.close()));await stopService();}
+          })();
+          JS
+          timeout 400s node probe-score-persistence.cjs
+          git diff --exit-code
+          

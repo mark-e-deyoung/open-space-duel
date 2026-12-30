@@ -64,12 +64,24 @@ function run(){
    ctx.restore()
   }
  }
+ let layers
+ function stars(t){
+  if(!layers){
+   layers=[0,1].map(k=>{
+    const a=document.createElement('canvas');a.width=c.width;a.height=c.height
+    const g=a.getContext('2d');g.fillStyle=k?'#253348':'#42516a'
+    for(let i=k;i<Math.round(c.width*c.height/422);i+=2)g.fillRect(i*73%c.width,(i*i*11+i*17)%c.height,1,1)
+    return a
+   })
+  }
+  layers.forEach((a,k)=>{const shift=Math.floor(t/(k?7:3))%c.width;ctx.drawImage(a,shift,0);ctx.drawImage(a,shift-c.width,0)})
+ }
  function draw(mask,t=42,measure=false){
   flags=state.isPaused||state.isGameOver?mask&1:mask;state.tick=t
   const before=!measure&&JSON.stringify(state)
   r.render(state,'a')
   if(!measure&&before!==JSON.stringify(state))throw Error('state mutation')
-  if(flags&16){
+  if((flags&16)&&!(flags&256)){
    ctx.save();ctx.globalCompositeOperation='lighten'
    for(let i=0;i<Math.round(c.width*c.height/422);i++){
     ctx.fillStyle=i%2?'#253348':'#42516a'
@@ -94,13 +106,13 @@ function run(){
   for(let i=0;i<30;i++) state.entities.push(at('Asteroid',40+i*397%1130,40+i*113%790,11+i%16))
   for(let i=0;i<24;i++) state.entities.push(at('Projectile',90+i*163%1030,70+i*73%770,2,{ownerId:i%2?'a':'b',velocity:{x:i%2?6:-6,y:2}}))
   const frames=[]
-  for(const mask of [0,1,9,63,201,73,137]){
+  for(const mask of [0,1,9,63,201,73,137,319]){
    draw(mask)
    const dest=document.createElement('canvas');dest.width=360;dest.height=270
    const d=dest.getContext('2d');d.imageSmoothingQuality='high';d.drawImage(c,0,0,360,270)
    frames.push(dest.toDataURL())
   }
-  if(new Set(frames).size!==7)throw Error('downsampling')
+  if(new Set(frames.slice(0,7)).size!==7)throw Error('downsampling')
   let reductions=0
   for(const w of [320,360,390,568]){
    const d=document.createElement('canvas');d.width=w;d.height=Math.round(.75*w)
@@ -115,7 +127,8 @@ function run(){
    }
    if(cells.size!==4)throw Error('gray cells '+w)
   }
-  const stats={},masks=[0,1,9,63]
+  if(draw(319,40)===draw(47,40)||draw(272,40)===draw(272,44))throw Error('cache inactive')
+  const stats={},masks=[0,1,9,63,16,47,319]
   for(const m of masks)stats[m]=[]
   for(let round=0;round<12;round++){
    for(const mask of masks.reverse()){
@@ -142,6 +155,19 @@ function run(){
  const frames=[baseline,draw(1),draw(63)]
  if(draw(0,40)!==draw(0,44)||draw(16,40)===draw(16,44))throw Error('background motion')
  Object.defineProperty(performance,'now',{value:()=>0,configurable:true})
+ const probe=state.entities[5]
+ const velocity=probe.velocity
+ probe.velocity={x:0,y:0}
+ const second=state.entities.pop()
+ if(draw(8)!==draw(0))throw Error('zero-speed trail')
+ probe.velocity=velocity
+ probe.position.x=2
+ draw(8)
+ if(ctx.getImageData(239,72,1,1).data[1]>40)throw Error('wrap join')
+ const removed=state.entities.pop()
+ if(draw(8)!==draw(0))throw Error('stale shot')
+ state.entities.push(removed,second)
+ probe.position.x=99
  const saved=structuredClone(state)
  function crop(mask){draw(mask);return ctx.getImageData(32,65,50,50).data.join(',')}
  const e=state.entities[3],other=state.entities[4]
@@ -167,7 +193,7 @@ function run(){
  document.body.textContent=JSON.stringify({unique:seen.size,checks,frames,protection,phase})
 }
 const folder=mkdtempSync(tmpdir()+'/vectors-')
-writeFileSync(folder+'/scene.html','<body><script>('+run.toString().replace('// RENDERER',()=>src.replace(/(this\.ctx\.closePath\(\);\s*)(this\.ctx\.stroke\(\);\s*\/\/ Draw Energy Bar)/,'$1if((flags&1)&&!isGhost){this.ctx.save();this.ctx.fillStyle=color;this.ctx.globalAlpha*=.42;this.ctx.fill();this.ctx.restore();this.ctx.lineWidth=2.6;} $2'))+')()</script>')
+writeFileSync(folder+'/scene.html','<body><script>('+run.toString().replace('// RENDERER',()=>src.replace("// Render Particles","if((flags&272)===272)stars(state.tick);").replace(/(this\.ctx\.closePath\(\);\s*)(this\.ctx\.stroke\(\);\s*\/\/ Draw Energy Bar)/,'$1if((flags&1)&&!isGhost){this.ctx.save();this.ctx.fillStyle=color;this.ctx.globalAlpha*=.42;this.ctx.fill();this.ctx.restore();this.ctx.lineWidth=2.6;} $2'))+')()</script>')
 function capture(hash){const dom=execFileSync(process.env.CHROME||'chromium',['--headless',...(process.getuid()===0?['--no-sandbox']:[]),'--user-data-dir='+folder+'/profile','--dump-dom','file://'+folder+'/scene.html'+hash],{encoding:'utf8',stdio:['ignore','pipe','inherit']})
 return JSON.parse(dom.split('<body>')[1].split('</body>')[0])
 }

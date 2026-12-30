@@ -29,7 +29,7 @@ function run(){
   if(e.type==='Ship'){
    ctx.rotate(e.rotation)
    const color=e.ownerId===id?e.stats.primaryColor:e.stats.secondaryColor
-   if(flags&2){
+   if(flags&2&&!s.playerBoosters[e.ownerId]?.some(b=>b.type==='PhaseShift')){
     const g=ctx.createRadialGradient(0,0,2,0,0,22)
     g.addColorStop(0,color+'66');g.addColorStop(1,color+'00')
     ctx.fillStyle=g;ctx.fillRect(-22,-22,44,44)
@@ -40,42 +40,35 @@ function run(){
     ctx.fillStyle=g;ctx.beginPath();ctx.moveTo(-7,-3);ctx.lineTo(-27-s.tick%5,0);ctx.lineTo(-7,3);ctx.fill()
    }
   }
-  if(flags&8&&e.type==='Projectile'){
+  if(flags&8&&e.type==='Projectile'&&e.velocity&&Math.hypot(e.velocity.x,e.velocity.y)>0){
+   const owner=s.entities.find(o=>o.type==='Ship'&&o.ownerId===e.ownerId)
+   const tint=owner?(owner.ownerId===id?owner.stats.primaryWeapon:owner.stats.secondaryWeapon).projectileColor:e.color||'#ff00ff'
    ctx.rotate(Math.atan2(e.velocity.y,e.velocity.x))
    const g=ctx.createLinearGradient(0,0,-15,0)
-   g.addColorStop(0,e.ownerId===id?'#00ffcc':'#00ff00');g.addColorStop(1,'#0000')
+   g.addColorStop(0,tint);g.addColorStop(1,'#0000')
    ctx.fillStyle=g;ctx.fillRect(-15,-1,15,2)
   }
   ctx.restore()
   original(e,id,s)
-  if(flags&64){
+  if(flags&192){
    ctx.save();ctx.translate(x,y)
-   if(e.type==='Ship'&&!e.invulnerabilityTimer&&!e.isShieldActive&&!s.playerBoosters[e.ownerId]?.length){
+   if((flags&64)&&e.type==='Ship'&&!e.invulnerabilityTimer&&!e.isShieldActive&&!s.playerBoosters[e.ownerId]?.length){
     ctx.rotate(e.rotation)
     ctx.strokeStyle=e.ownerId===id?e.stats.primaryColor:e.stats.secondaryColor
     ctx.lineWidth=3
     ctx.beginPath();ctx.moveTo(16,-7);ctx.lineTo(22,0);ctx.lineTo(16,7);ctx.stroke()
    }
-   if(e.type==='Projectile'){
+   if((flags&128)&&e.type==='Projectile'){
     ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(0,0,e.radius*.72,0,Math.PI*2);ctx.fill()
    }
    ctx.restore()
   }
  }
- // Decorate the renderer's existing hull path, preserving its geometry.
- const stroke=ctx.stroke.bind(ctx)
- let hull=false
- ctx.stroke=(...args)=>{
-  if(hull&&flags&1){ctx.save();ctx.fillStyle=ctx.strokeStyle;ctx.globalAlpha*=.42;ctx.fill();ctx.restore();ctx.lineWidth=2.6}
-  stroke(...args);hull=false
- }
- const close=ctx.closePath.bind(ctx)
- ctx.closePath=()=>{close();hull=['#00ffcc','#00ff00','#9933ff'].includes(ctx.strokeStyle)}
- function draw(mask,t=42){
-  flags=mask;state.tick=t
-  const before=JSON.stringify(state)
+ function draw(mask,t=42,measure=false){
+  flags=state.isPaused||state.isGameOver?mask&1:mask;state.tick=t
+  const before=!measure&&JSON.stringify(state)
   r.render(state,'a')
-  if(before!==JSON.stringify(state))throw Error('state mutation')
+  if(!measure&&before!==JSON.stringify(state))throw Error('state mutation')
   if(flags&16){
    ctx.save();ctx.globalCompositeOperation='lighten'
    for(let i=0;i<Math.round(c.width*c.height/422);i++){
@@ -92,7 +85,7 @@ function run(){
    }
    ctx.restore()
   }
-  return c.toDataURL()
+  if(!measure)return c.toDataURL()
  }
  if(location.hash==='#arena'){
   c.width=state.worldWidth=1200;c.height=state.worldHeight=900
@@ -101,14 +94,43 @@ function run(){
   for(let i=0;i<30;i++) state.entities.push(at('Asteroid',40+i*397%1130,40+i*113%790,11+i%16))
   for(let i=0;i<24;i++) state.entities.push(at('Projectile',90+i*163%1030,70+i*73%770,2,{ownerId:i%2?'a':'b',velocity:{x:i%2?6:-6,y:2}}))
   const frames=[]
-  for(const mask of [0,1,9,63,73]){
+  for(const mask of [0,1,9,63,201,73,137]){
    draw(mask)
    const dest=document.createElement('canvas');dest.width=360;dest.height=270
    const d=dest.getContext('2d');d.imageSmoothingQuality='high';d.drawImage(c,0,0,360,270)
    frames.push(dest.toDataURL())
   }
-  if(new Set(frames).size!==5)throw Error('downsampling')
-  document.body.textContent=JSON.stringify({frames})
+  if(new Set(frames).size!==7)throw Error('downsampling')
+  let reductions=0
+  for(const w of [320,360,390,568]){
+   const d=document.createElement('canvas');d.width=w;d.height=Math.round(.75*w)
+   const g=d.getContext('2d')
+   const cells=new Set()
+   for(const mask of [9,73,137,201]){
+    draw(mask);g.drawImage(c,0,0,d.width,d.height)
+    const pixels=g.getImageData(0,0,d.width,d.height)
+    const v=pixels.data
+    for(let i=0;i<v.length;i+=4)v[i]=v[i+1]=v[i+2]=Math.round(.2126*v[i]+.7152*v[i+1]+.0722*v[i+2])
+    g.putImageData(pixels,0,0);cells.add(d.toDataURL());reductions++
+   }
+   if(cells.size!==4)throw Error('gray cells '+w)
+  }
+  const stats={},masks=[0,1,9,63]
+  for(const m of masks)stats[m]=[]
+  for(let round=0;round<12;round++){
+   for(const mask of masks.reverse()){
+    for(let i=0;i<20;i++){
+     const start=performance.now()
+     draw(mask,round*20+i,true)
+     if(round>=2)stats[mask].push(performance.now()-start)
+    }
+   }
+  }
+  for(const m of masks){
+   const times=stats[m].sort((a,b)=>a-b)
+   stats[m]={n:times.length,p50:times[99],p95:times[189],over16:times.filter(t=>t>16.67).length}
+  }
+  document.body.textContent=JSON.stringify({frames,stats,reductions})
   return
  }
  const baseline=draw(0), seen=new Set()
@@ -119,21 +141,41 @@ function run(){
  if(seen.size!==64||draw(0)!==baseline)throw Error('missing effect or reset')
  const frames=[baseline,draw(1),draw(63)]
  if(draw(0,40)!==draw(0,44)||draw(16,40)===draw(16,44))throw Error('background motion')
- const e=state.entities[3];e.invulnerabilityTimer=10;e.isShieldActive=true
  Object.defineProperty(performance,'now',{value:()=>0,configurable:true})
+ const saved=structuredClone(state)
+ function crop(mask){draw(mask);return ctx.getImageData(32,65,50,50).data.join(',')}
+ const e=state.entities[3],other=state.entities[4]
+ let checks=0
+ for(const kind of ['Standard','Dreadnought','Interceptor']){
+  e.shipClass=other.shipClass=kind
+  for(let mode=0;mode<16;mode++){
+   e.invulnerabilityTimer=mode&1;e.isShieldActive=!!(mode&2)
+   state.playerBoosters.a=mode&4?[{type:'PhaseShift'}]:[]
+   state.isPaused=!!(mode&8)
+   const a=draw(63,40)
+   if(state.isPaused&&a!==draw(63,44))throw Error('paused drift')
+   if(mode&4&&crop(1)!==crop(0))throw Error('phase fill')
+   checks++
+  }
+ }
+ Object.assign(state,saved)
+ state.entities[3].invulnerabilityTimer=10;state.entities[3].isShieldActive=true
+
  const protection=[draw(0),draw(63)]
  state.playerBoosters.a=[{type:'PhaseShift'}]
  const phase=draw(0)
- document.body.textContent=JSON.stringify({unique:seen.size,frames,protection,phase})
+ document.body.textContent=JSON.stringify({unique:seen.size,checks,frames,protection,phase})
 }
 const folder=mkdtempSync(tmpdir()+'/vectors-')
-writeFileSync(folder+'/scene.html','<body><script>('+run.toString().replace('// RENDERER',()=>src)+')()</script>')
-function capture(hash){const dom=execFileSync(process.env.CHROME||'chromium',['--headless',...(process.getuid()===0?['--no-sandbox']:[]),'--user-data-dir='+folder+'/profile','--dump-dom','file://'+folder+'/scene.html'+hash],{encoding:'utf8',stdio:['ignore','pipe','ignore']})
+writeFileSync(folder+'/scene.html','<body><script>('+run.toString().replace('// RENDERER',()=>src.replace(/(this\.ctx\.closePath\(\);\s*)(this\.ctx\.stroke\(\);\s*\/\/ Draw Energy Bar)/,'$1if((flags&1)&&!isGhost){this.ctx.save();this.ctx.fillStyle=color;this.ctx.globalAlpha*=.42;this.ctx.fill();this.ctx.restore();this.ctx.lineWidth=2.6;} $2'))+')()</script>')
+function capture(hash){const dom=execFileSync(process.env.CHROME||'chromium',['--headless',...(process.getuid()===0?['--no-sandbox']:[]),'--user-data-dir='+folder+'/profile','--dump-dom','file://'+folder+'/scene.html'+hash],{encoding:'utf8',stdio:['ignore','pipe','inherit']})
 return JSON.parse(dom.split('<body>')[1].split('</body>')[0])
 }
 const result=capture('')
 const arena=capture('#arena')
 for(const [i,img] of arena.frames.entries())writeFileSync('frame-arena'+i+'.png',Buffer.from(img.split(',')[1],'base64'))
+console.log('PASS states',result.checks,'gray',arena.reductions)
+console.log('draw CPU ms',JSON.stringify(arena.stats))
 console.log('PASS arena 1200x900 to 360x270')
 console.log('64 repeatable frames, reset and state checks passed',result.unique)
 for(const [i,img] of [...result.frames,...result.protection,result.phase].entries())writeFileSync('frame'+i+'.png',Buffer.from(img.split(',')[1],'base64'))

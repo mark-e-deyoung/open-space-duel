@@ -48,6 +48,19 @@ function run(){
   }
   ctx.restore()
   original(e,id,s)
+  if(flags&64){
+   ctx.save();ctx.translate(x,y)
+   if(e.type==='Ship'&&!e.invulnerabilityTimer&&!e.isShieldActive&&!s.playerBoosters[e.ownerId]?.length){
+    ctx.rotate(e.rotation)
+    ctx.strokeStyle=e.ownerId===id?e.stats.primaryColor:e.stats.secondaryColor
+    ctx.lineWidth=3
+    ctx.beginPath();ctx.moveTo(16,-7);ctx.lineTo(22,0);ctx.lineTo(16,7);ctx.stroke()
+   }
+   if(e.type==='Projectile'){
+    ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(0,0,e.radius*.72,0,Math.PI*2);ctx.fill()
+   }
+   ctx.restore()
+  }
  }
  // Decorate the renderer's existing hull path, preserving its geometry.
  const stroke=ctx.stroke.bind(ctx)
@@ -88,13 +101,13 @@ function run(){
   for(let i=0;i<30;i++) state.entities.push(at('Asteroid',40+i*397%1130,40+i*113%790,11+i%16))
   for(let i=0;i<24;i++) state.entities.push(at('Projectile',90+i*163%1030,70+i*73%770,2,{ownerId:i%2?'a':'b',velocity:{x:i%2?6:-6,y:2}}))
   const frames=[]
-  for(const mask of [0,1,9,63]){
+  for(const mask of [0,1,9,63,73]){
    draw(mask)
    const dest=document.createElement('canvas');dest.width=360;dest.height=270
    const d=dest.getContext('2d');d.imageSmoothingQuality='high';d.drawImage(c,0,0,360,270)
    frames.push(dest.toDataURL())
   }
-  if(new Set(frames).size!==4)throw Error('downsampling')
+  if(new Set(frames).size!==5)throw Error('downsampling')
   document.body.textContent=JSON.stringify({frames})
   return
  }

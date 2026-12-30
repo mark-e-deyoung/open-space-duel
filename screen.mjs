@@ -65,9 +65,9 @@ function run(){
   if(before!==JSON.stringify(state))throw Error('state mutation')
   if(flags&16){
    ctx.save();ctx.globalCompositeOperation='lighten'
-   for(let i=0;i<82;i++){
+   for(let i=0;i<Math.round(c.width*c.height/422);i++){
     ctx.fillStyle=i%2?'#253348':'#42516a'
-    ctx.fillRect((i*73+Math.floor(t/(i%2?7:3)))%240,(i*i*11+i*17)%144,1,1)
+    ctx.fillRect((i*73+Math.floor(t/(i%2?7:3)))%c.width,(i*i*11+i*17)%c.height,1,1)
    }
    ctx.restore()
   }
@@ -75,11 +75,28 @@ function run(){
    ctx.save();ctx.fillStyle='#ffba55'
    for(let i=0;i<9;i++){
     const d=3+(i*7+t)%12
-    ctx.fillRect(136+Math.cos(i*2.4)*d,108+Math.sin(i*2.4)*d,1.4,1.4)
+    ctx.fillRect(state.particles[0].position.x+Math.cos(i*2.4)*d,state.particles[0].position.y+Math.sin(i*2.4)*d,1.4,1.4)
    }
    ctx.restore()
   }
   return c.toDataURL()
+ }
+ if(location.hash==='#arena'){
+  c.width=state.worldWidth=1200;c.height=state.worldHeight=900
+  for(const e of state.entities){ e.position.x*=5;e.position.y*=6 }
+  state.entities.push(ship(920,660,'c',-2.6,'Dreadnought','#9933ff'))
+  for(let i=0;i<30;i++) state.entities.push(at('Asteroid',40+i*397%1130,40+i*113%790,11+i%16))
+  for(let i=0;i<24;i++) state.entities.push(at('Projectile',90+i*163%1030,70+i*73%770,2,{ownerId:i%2?'a':'b',velocity:{x:i%2?6:-6,y:2}}))
+  const frames=[]
+  for(const mask of [0,1,9,63]){
+   draw(mask)
+   const dest=document.createElement('canvas');dest.width=360;dest.height=270
+   const d=dest.getContext('2d');d.imageSmoothingQuality='high';d.drawImage(c,0,0,360,270)
+   frames.push(dest.toDataURL())
+  }
+  if(new Set(frames).size!==4)throw Error('downsampling')
+  document.body.textContent=JSON.stringify({frames})
+  return
  }
  const baseline=draw(0), seen=new Set()
  for(let n=0;n<64;n++){
@@ -98,7 +115,12 @@ function run(){
 }
 const folder=mkdtempSync(tmpdir()+'/vectors-')
 writeFileSync(folder+'/scene.html','<body><script>('+run.toString().replace('// RENDERER',()=>src)+')()</script>')
-const dom=execFileSync(process.env.CHROME||'chromium',['--headless',...(process.getuid()===0?['--no-sandbox']:[]),'--user-data-dir='+folder+'/profile','--dump-dom','file://'+folder+'/scene.html'],{encoding:'utf8',stdio:['ignore','pipe','ignore']})
-const result=JSON.parse(dom.split('<body>')[1].split('</body>')[0])
+function capture(hash){const dom=execFileSync(process.env.CHROME||'chromium',['--headless',...(process.getuid()===0?['--no-sandbox']:[]),'--user-data-dir='+folder+'/profile','--dump-dom','file://'+folder+'/scene.html'+hash],{encoding:'utf8',stdio:['ignore','pipe','ignore']})
+return JSON.parse(dom.split('<body>')[1].split('</body>')[0])
+}
+const result=capture('')
+const arena=capture('#arena')
+for(const [i,img] of arena.frames.entries())writeFileSync('frame-arena'+i+'.png',Buffer.from(img.split(',')[1],'base64'))
+console.log('PASS arena 1200x900 to 360x270')
 console.log('64 repeatable frames, reset and state checks passed',result.unique)
 for(const [i,img] of [...result.frames,...result.protection,result.phase].entries())writeFileSync('frame'+i+'.png',Buffer.from(img.split(',')[1],'base64'))

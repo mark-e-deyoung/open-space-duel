@@ -6,6 +6,12 @@ permissions:
   contents: read
 jobs:
   screen:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      ENGINE: ${{ matrix.browser }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -14,12 +20,28 @@ jobs:
           persist-credentials: false
       - run: |
           node -v
-          google-chrome --version
-          CHROME=google-chrome node screen.mjs
+          npm install --prefix "$RUNNER_TEMP/engine" --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/engine/node_modules/.bin/playwright" install --with-deps "$ENGINE"
+          cat > "$RUNNER_TEMP/engine/browser.cjs" <<'JS'
+          #!/usr/bin/env node
+          const pw = require('playwright')
+          ;(async()=>{
+            const b=await pw[process.env.ENGINE].launch()
+            try {
+              console.error(b.version())
+              const p=await b.newPage()
+              p.on('pageerror',e=>console.error(e))
+              await p.goto(process.argv.at(-1))
+              console.log(await p.content())
+            } finally {await b.close()}
+          })()
+          JS
+          chmod +x "$RUNNER_TEMP/engine/browser.cjs"
+          CHROME="$RUNNER_TEMP/engine/browser.cjs" node screen.mjs
           sha256sum frame*.png
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: vector-frames
+          name: vector-frames-${{ matrix.browser }}
           path: frame*.png
           retention-days: 3
           if-no-files-found: error
